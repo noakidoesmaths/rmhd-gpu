@@ -33,9 +33,12 @@ SPECTRA_PRL_DIAGNOSTICS_FILENAME = "spectra_prl.csv"
 # written with the spectra by equation modules that provide `z_profiles`.
 Z_PROFILES_FILENAME = "z_profiles.csv"
 # Shell-by-shell energy rates (nonlinear transfer, linear terms, dissipation),
-# long format with a `kperp` column, written with the spectra.
+# long format with a `kperp` column, written every t_out_flux (default: t_out_spec).
 # See rmhdgpu/diagnostics/energy_flux.py.
 ENERGY_FLUX_FILENAME = "energy_flux.csv"
+# Two-dimensional spectra E(k_perp, k_par), long format with `kperp` and `kprl`
+# columns, written every t_out_spec2d. See rmhdgpu/diagnostics/spectra_2d.py.
+SPECTRA_2D_FILENAME = "spectra_2d.csv"
 FULLFIELD_DIAGNOSTICS_DIRNAME = "fullfields"
 OUTPUT_TIME_TOLERANCE = 1.0e-15
 
@@ -141,6 +144,46 @@ class SpectraDiagnosticsWriter:
                         "value": float(spectrum_value),
                     }
                 )
+        self._handle.flush()
+
+    def close(self) -> None:
+        self._handle.close()
+
+
+class Spectra2DDiagnosticsWriter:
+    """Append tidy/long E(k_perp, k_par) rows to a CSV file.
+
+    Columns: time, step, quantity, kperp, kprl, value. Every output writes the
+    full (kperp, kprl) grid for each quantity, so a reader can pivot one
+    (time, quantity) block straight back into an Nshell x Nkz array.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self._handle = self.path.open("w", encoding="utf-8", newline="")
+        self._writer = csv.writer(self._handle)
+        self._writer.writerow(["time", "step", "quantity", "kperp", "kprl", "value"])
+
+    def write_spectra(
+        self,
+        *,
+        time: float,
+        step: int,
+        spectra: dict[str, np.ndarray],
+    ) -> None:
+        kperp = np.asarray(spectra["kperp"], dtype=np.float64)
+        kprl = np.asarray(spectra["kprl"], dtype=np.float64)
+        kperp_cells, kprl_cells = (cells.ravel().tolist() for cells in np.meshgrid(kperp, kprl, indexing="ij"))
+        for quantity in [key for key in spectra if key not in ("kperp", "kprl")]:
+            values = np.asarray(spectra[quantity], dtype=np.float64)
+            if values.shape != (kperp.size, kprl.size):
+                raise ValueError(f"2D spectrum {quantity!r} has shape {values.shape}, "
+                                 f"expected {(kperp.size, kprl.size)}.")
+            count = values.size
+            self._writer.writerows(zip(
+                [float(time)] * count, [int(step)] * count, [quantity] * count,
+                kperp_cells, kprl_cells, values.ravel().tolist(),
+            ))
         self._handle.flush()
 
     def close(self) -> None:

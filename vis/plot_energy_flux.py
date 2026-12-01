@@ -1,6 +1,6 @@
 """Energy flux through k_perp: does the run cascade?
 
-Reads `energy_flux.csv`, which holds, at every spectra output and for every
+Reads `energy_flux.csv`, which holds, at every output (cadence `t_out_flux`) and for every
 energy partition, the rate each kind of term changes the k_perp shell
 spectrum (see `rmhdgpu/diagnostics/energy_flux.py`):
 

@@ -24,6 +24,7 @@ from rmhdgpu.diagnostics.spectra import (
     perpendicular_energy_spectrum_from_state,
 )
 from rmhdgpu.diagnostics.scalar import compute_scalar_diagnostics
+from rmhdgpu.diagnostics.spectra_2d import perp_prl_energy_spectra_from_state
 from rmhdgpu.errors import NonFiniteStateError
 from rmhdgpu.equations import available_equation_sets, get_equation_module
 from rmhdgpu.fft import FFTManager
@@ -37,10 +38,12 @@ from rmhdgpu.output import (
     FULLFIELD_DIAGNOSTICS_DIRNAME,
     SCALAR_DIAGNOSTICS_FILENAME,
     SPECTRA_DIAGNOSTICS_FILENAME,
+    SPECTRA_2D_FILENAME,
     SPECTRA_PRL_DIAGNOSTICS_FILENAME,
     Z_PROFILES_FILENAME,
     FullFieldHDF5Writer,
     ScalarDiagnosticsWriter,
+    Spectra2DDiagnosticsWriter,
     SpectraDiagnosticsWriter,
     advance_output_time,
     initial_output_time,
@@ -144,6 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--t-out-scal", dest="t_out_scal", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--t-out-spec", dest="t_out_spec", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--t-out-prof", dest="t_out_prof", type=float, default=argparse.SUPPRESS)
+    parser.add_argument("--t-out-flux", dest="t_out_flux", type=float, default=argparse.SUPPRESS)
+    parser.add_argument("--t-out-spec2d", dest="t_out_spec2d", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--t-out-full", dest="t_out_full", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--use-variable-dt", action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS)
 
@@ -255,6 +260,8 @@ def _startup_metadata(settings: RunSettings, output_dir: Path) -> dict[str, Any]
             "scalar": settings.config.t_out_scal,
             "spectra": settings.config.t_out_spec,
             "z_profiles": settings.config.t_out_prof,
+            "energy_flux": settings.config.t_out_flux,
+            "spectra_2d": settings.config.t_out_spec2d,
             "full_field": settings.config.t_out_full,
         },
         "hostname": socket.gethostname(),
@@ -357,6 +364,8 @@ def run_simulation(settings: RunSettings, *, observer=None) -> dict[str, Any]:
                     "scalar": config.t_out_scal,
                     "spectra": config.t_out_spec,
                     "z_profiles": config.t_out_prof,
+                    "energy_flux": config.t_out_flux,
+                    "spectra_2d": config.t_out_spec2d,
                     "full_field": config.t_out_full,
                 },
                 "dissipation_mode": config.auto_dissipation.mode,
@@ -441,9 +450,17 @@ def run_simulation(settings: RunSettings, *, observer=None) -> dict[str, Any]:
             if output_cadence_enabled(config.t_out_spec)
             else None
         )
+        # Shell-by-shell energy transfer, in the spectra's long format, every
+        # t_out_flux (which defaults to t_out_spec).
         energy_flux_writer = (
             SpectraDiagnosticsWriter(output_dir / ENERGY_FLUX_FILENAME)
-            if output_cadence_enabled(config.t_out_spec)
+            if output_cadence_enabled(config.t_out_flux)
+            else None
+        )
+        # Two-dimensional spectra E(k_perp, k_par) every t_out_spec2d (off by default).
+        spectra_2d_writer = (
+            Spectra2DDiagnosticsWriter(output_dir / SPECTRA_2D_FILENAME)
+            if output_cadence_enabled(config.t_out_spec2d)
             else None
         )
         # Equation modules with a `z_profiles` hook also write perpendicular-average
@@ -470,6 +487,8 @@ def run_simulation(settings: RunSettings, *, observer=None) -> dict[str, Any]:
         next_scalar_output = initial_output_time(config.t_out_scal)
         next_spectra_output = initial_output_time(config.t_out_spec)
         next_profile_output = initial_output_time(config.t_out_prof)
+        next_flux_output = initial_output_time(config.t_out_flux)
+        next_spectra_2d_output = initial_output_time(config.t_out_spec2d)
         next_fullfield_output = initial_output_time(config.t_out_full)
         dt_last = config.dt_init
         forcing_rng = backend.random_generator(config.forcing_seed) if config.use_forcing and controlled_forcing is None else None
@@ -575,7 +594,8 @@ def run_simulation(settings: RunSettings, *, observer=None) -> dict[str, Any]:
                     rhs_terms[term_name] = 0.0
 
         def _write_due_diagnostics(*, dt_value: float) -> None:
-            nonlocal next_scalar_output, next_spectra_output, next_profile_output, next_fullfield_output
+            nonlocal next_scalar_output, next_spectra_output, next_profile_output, next_flux_output
+            nonlocal next_spectra_2d_output, next_fullfield_output
 
             if scalar_writer is not None and output_due(time=t, next_output_time=next_scalar_output, tmax=config.tmax):
                 row = _diagnostics_row(
@@ -629,10 +649,6 @@ def run_simulation(settings: RunSettings, *, observer=None) -> dict[str, Any]:
                     params=config,
                 )
                 spectra_prl_writer.write_spectra(time=t, step=steps, spectra=spectra_prl)
-                energy_flux_writer.write_spectra(time=t, step=steps, spectra=energy_flux_spectra(
-                    state, grid=grid, fft=fft, workspace=workspace, backend=backend, params=config,
-                    equation_module=equation_module, linear_ops=linear_ops, dealias_mask=mask,
-                ))
                 logger.event(
                     "spectra diagnostics",
                     {
@@ -661,6 +677,31 @@ def run_simulation(settings: RunSettings, *, observer=None) -> dict[str, Any]:
                 next_profile_output = advance_output_time(
                     next_output_time=next_profile_output,
                     cadence=config.t_out_prof,
+                    current_time=t,
+                )
+
+            if energy_flux_writer is not None and output_due(
+                time=t, next_output_time=next_flux_output, tmax=config.tmax,
+            ):
+                energy_flux_writer.write_spectra(time=t, step=steps, spectra=energy_flux_spectra(
+                    state, grid=grid, fft=fft, workspace=workspace, backend=backend, params=config,
+                    equation_module=equation_module, linear_ops=linear_ops, dealias_mask=mask,
+                ))
+                next_flux_output = advance_output_time(
+                    next_output_time=next_flux_output,
+                    cadence=config.t_out_flux,
+                    current_time=t,
+                )
+
+            if spectra_2d_writer is not None and output_due(
+                time=t, next_output_time=next_spectra_2d_output, tmax=config.tmax,
+            ):
+                spectra_2d_writer.write_spectra(time=t, step=steps, spectra=perp_prl_energy_spectra_from_state(
+                    state, grid, backend, equation_module=equation_module, params=config,
+                ))
+                next_spectra_2d_output = advance_output_time(
+                    next_output_time=next_spectra_2d_output,
+                    cadence=config.t_out_spec2d,
                     current_time=t,
                 )
 
@@ -836,6 +877,8 @@ def run_simulation(settings: RunSettings, *, observer=None) -> dict[str, Any]:
                 spectra_prl_writer.close()
             if energy_flux_writer is not None:
                 energy_flux_writer.close()
+            if spectra_2d_writer is not None:
+                spectra_2d_writer.close()
             if z_profiles_writer is not None:
                 z_profiles_writer.close()
             if fullfield_writer is not None:
@@ -859,7 +902,10 @@ def run_simulation(settings: RunSettings, *, observer=None) -> dict[str, Any]:
             summary["scalar_diagnostics_csv"] = str(scalar_csv_path)
         if output_cadence_enabled(config.t_out_spec):
             summary["spectra_csv"] = str(spectra_csv_path)
+        if energy_flux_writer is not None:
             summary["energy_flux_csv"] = str(output_dir / ENERGY_FLUX_FILENAME)
+        if spectra_2d_writer is not None:
+            summary["spectra_2d_csv"] = str(output_dir / SPECTRA_2D_FILENAME)
         if z_profiles_writer is not None:
             summary["z_profiles_csv"] = str(output_dir / Z_PROFILES_FILENAME)
         if output_cadence_enabled(config.t_out_full):

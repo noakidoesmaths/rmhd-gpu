@@ -166,6 +166,13 @@ class Config:
     # None means "same as t_out_spec"; a separate value lets the profiles be
     # saved finely without crowding the spectra.
     t_out_prof: float | None = None
+    # Cadence of energy_flux.csv (shell-by-shell energy transfer, see
+    # rmhdgpu/diagnostics/energy_flux.py). None means "same as t_out_spec".
+    t_out_flux: float | None = None
+    # Cadence of spectra_2d.csv, E(k_perp, k_par) (see
+    # rmhdgpu/diagnostics/spectra_2d.py). Off by default and independent of
+    # t_out_spec, since each output is Nshell x Nkz rows per quantity.
+    t_out_spec2d: float = 0.0
     t_out_full: float = 0.0
     dealias: bool = True
     dealias_mode: str = "two_thirds"
@@ -228,11 +235,14 @@ class Config:
                 raise ValueError(f"{name} must be positive; got {value!r}.")
             setattr(self, name, value)
 
-        for name in ("t_out_scal", "t_out_spec", "t_out_full"):
+        for name in ("t_out_scal", "t_out_spec", "t_out_spec2d", "t_out_full"):
             setattr(self, name, _normalize_output_cadence(name, getattr(self, name)))
         if self.t_out_prof is None:
             self.t_out_prof = self.t_out_spec
         self.t_out_prof = _normalize_output_cadence("t_out_prof", self.t_out_prof)
+        if self.t_out_flux is None:
+            self.t_out_flux = self.t_out_spec
+        self.t_out_flux = _normalize_output_cadence("t_out_flux", self.t_out_flux)
 
         if self.dt_min is not None:
             self.dt_min = float(self.dt_min)
@@ -518,4 +528,5 @@ def default_config_dict_for_equation(equation_set: str) -> dict[str, Any]:
     # Unset means "follow t_out_spec"; keep it unset here so an input file that
     # only sets t_out_spec still gets z-profiles at that cadence.
     values["t_out_prof"] = None
+    values["t_out_flux"] = None
     return values

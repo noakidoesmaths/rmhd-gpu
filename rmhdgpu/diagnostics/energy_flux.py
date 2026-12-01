@@ -140,7 +140,7 @@ def energy_flux_spectra(
     Returns {"kperp": shell centres, "<term>_<partition>": rate per shell}
     with <term> in TERMS, in the layout `SpectraDiagnosticsWriter` writes.
     Costs two `ideal_rhs` calls plus six energy-density evaluations, so it is
-    meant for output times, not every step.
+    meant for output times (about the cost of one time step), not every step.
     """
 
     # Identity 1: split the ideal RHS into its nonlinear and linear parts.

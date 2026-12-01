@@ -17,6 +17,7 @@ from rmhdgpu.fft import FFTManager
 from rmhdgpu.grid import build_grid
 from rmhdgpu.masks import build_dealias_mask
 from rmhdgpu.operators import lap_perp, poisson_bracket
+from rmhdgpu.run import main as run_main
 from rmhdgpu.run import run_simulation
 from rmhdgpu.runfile import dump_toml, resolve_run_settings
 from rmhdgpu.state import State
@@ -187,8 +188,11 @@ def test_cupy_agrees_with_numpy():
         np.testing.assert_allclose(results[1][key], values, rtol=1e-9, atol=1e-12 * np.max(np.abs(values)))
 
 
-def test_run_writes_energy_flux_csv(tmp_path):
-    dt = 1.0 / 1024
+DT = 1.0 / 1024
+
+
+def _run(tmp_path, output):
+    """A tiny rho-set run with the given [output] section; returns (settings, summary)."""
     module = get_equation_module("inhomogeneous_rmhd_rho")
     document = dict(
         output_dir="outputs",
@@ -196,15 +200,47 @@ def test_run_writes_energy_flux_csv(tmp_path):
         grid=dict(Nx=12, Ny=12, Nz=8),
         backend=dict(backend="numpy"),
         physics=PHYSICS,
-        time=dict(tmax=8 * dt, dt_init=dt, use_variable_dt=False),
-        output=dict(t_out_scal=4 * dt, t_out_spec=4 * dt, t_out_full=0.0),
+        time=dict(tmax=8 * DT, dt_init=DT, use_variable_dt=False),
+        output=output,
         initial_condition=dict(type="random_spectrum", parameters=dict(init_energy=0.5, seed=3)),
         dissipation={name: dict(nu_perp=2e-3, nu_par=0.0, n_perp=1, n_par=1) for name in module.FIELD_NAMES},
     )
+    tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "flux.input"
     path.write_text(dump_toml(document))
     settings = resolve_run_settings(runfile_path=path)
-    summary = run_simulation(settings)
+    return settings, run_simulation(settings)
+
+
+def _flux_times(summary):
+    with open(summary["energy_flux_csv"], newline="") as handle:
+        return sorted({float(row["time"]) for row in csv.DictReader(handle)})
+
+
+def test_flux_cadence_defaults_to_spectra_and_can_be_set_alone(tmp_path):
+    # Unset: follows t_out_spec.
+    _, summary = _run(tmp_path / "a", dict(t_out_scal=4 * DT, t_out_spec=4 * DT, t_out_full=0.0))
+    assert len(_flux_times(summary)) == 3  # t = 0, 4 dt, 8 dt
+
+    # Set on its own, finer than the spectra, and with the spectra switched off.
+    settings, summary = _run(tmp_path / "b", dict(t_out_scal=4 * DT, t_out_spec=0.0, t_out_flux=2 * DT, t_out_full=0.0))
+    assert len(_flux_times(summary)) == 5  # t = 0, 2, 4, 6, 8 dt
+    assert "spectra_csv" not in summary
+    assert "t_out_flux = " in (settings.output_dir / "resolved_config.toml").read_text()
+
+
+def test_flux_cadence_cli_override(tmp_path):
+    """`--t-out-flux` on the command line overrides the input file."""
+    _run(tmp_path / "base", dict(t_out_scal=4 * DT, t_out_spec=4 * DT, t_out_full=0.0))  # writes flux.input
+    input_file = tmp_path / "base" / "flux.input"
+    run_main([str(input_file), "--t-out-flux", str(8 * DT), "--output-dir", str(tmp_path / "cli")])
+    with open(tmp_path / "cli" / "energy_flux.csv", newline="") as handle:
+        times = sorted({float(row["time"]) for row in csv.DictReader(handle)})
+    assert len(times) == 2  # t = 0, 8 dt
+
+
+def test_run_writes_energy_flux_csv(tmp_path):
+    _, summary = _run(tmp_path, dict(t_out_scal=4 * DT, t_out_spec=4 * DT, t_out_full=0.0))
 
     with open(summary["energy_flux_csv"], newline="") as handle:
         rows = list(csv.DictReader(handle))

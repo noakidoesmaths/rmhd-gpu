@@ -31,6 +31,31 @@ def _cached_spectrum_grid_arrays(grid: Any, backend: Any) -> tuple[np.ndarray, n
     return kperp_np, weights
 
 
+_SHELL_INDEX_CACHE: dict[tuple, tuple[Any, Any, np.ndarray]] = {}
+
+
+def _cached_shell_index(grid: Any, backend: Any, bin_width: float) -> tuple[Any, Any, np.ndarray]:
+    """Per-mode k_perp shell index and rfft weights (on the backend's device), and the shell centres.
+
+    Shell n holds the modes with n * bin_width <= k_perp < (n + 1) * bin_width.
+    Built once per grid, bin width and array library, then reused.
+    """
+
+    cache_key = (grid.Nx, grid.Ny, grid.Nz, float(grid.Lx), float(grid.Ly), float(grid.Lz), bin_width,
+                 backend.xp.__name__)
+    cached = _SHELL_INDEX_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    kperp_np, weights_np = _cached_spectrum_grid_arrays(grid, backend)
+    edges = np.arange(0.0, float(kperp_np.max()) + 1.5 * bin_width, bin_width)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    shell_index_np = np.floor(kperp_np.ravel() / bin_width).astype(np.int64)
+    cached = (backend.xp.asarray(shell_index_np), backend.xp.asarray(weights_np), centers)
+    _SHELL_INDEX_CACHE[cache_key] = cached
+    return cached
+
+
 def perpendicular_shell_spectrum(
     density_hat: Any,
     grid: Any,
@@ -48,25 +73,17 @@ def perpendicular_shell_spectrum(
     `N = Nx * Ny * Nz`.
     """
 
-    density_np = backend.to_numpy(density_hat)
-    kperp_np, weights = _cached_spectrum_grid_arrays(grid, backend)
-    normalization = float(np.prod(grid.real_shape) ** 2)
-    modal_density = weights * density_np / normalization
-
     if bin_width is None:
         bin_width = min(2.0 * np.pi / grid.Lx, 2.0 * np.pi / grid.Ly)
+    shell_index, weights, centers = _cached_shell_index(grid, backend, float(bin_width))
+    normalization = float(np.prod(grid.real_shape) ** 2)
+    modal_density = weights * density_hat / normalization
 
-    max_kperp = float(kperp_np.max())
-    edges = np.arange(0.0, max_kperp + 1.5 * bin_width, bin_width)
-    spectrum = np.zeros(edges.size - 1, dtype=np.float64)
-
-    shell_index = np.floor(kperp_np.ravel() / bin_width).astype(int)
-    flat_density = modal_density.ravel()
-    valid = (shell_index >= 0) & (shell_index < spectrum.size)
-    np.add.at(spectrum, shell_index[valid], flat_density[valid])
-
-    centers = 0.5 * (edges[:-1] + edges[1:])
-    return centers, spectrum
+    # Sum each shell on the device (bincount adds the weights of every mode
+    # with the same shell index) and copy back only the shell totals.
+    xp = backend.xp
+    spectrum = xp.bincount(shell_index, weights=modal_density.ravel(), minlength=centers.size)[: centers.size]
+    return centers, backend.to_numpy(spectrum).astype(np.float64)
 
 
 def parallel_shell_spectrum(
