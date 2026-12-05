@@ -20,7 +20,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import finalize_figure, import_pyplot
+from vis._matplotlib import finalize_figure, import_pyplot, run_name
 from vis._snapshots import energy_densities, load_grid
 
 MODES_SHOWN = 8    # the maps show mode numbers -8 ... 8 in kx and ky
@@ -55,13 +55,16 @@ def kxky_energy_maps(run_dir, index=-1):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory with fullfields/ and input_copy.input.")
+    parser.add_argument("run_dir", type=Path,
+                        help="Run directory with fullfields/ and input_copy.input (or a file inside it).")
     parser.add_argument("--index", type=int, default=-1, help="Which snapshot, counted from 0 (default: the last).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/kpar0_maps.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
     run_dir = args.run_dir.expanduser().resolve()
+    if run_dir.is_file():  # a file inside the run was given
+        run_dir = run_dir.parent
     output = args.output or run_dir / "kpar0_maps.png"
     time, kx, ky, kpar0_map, waves_map = kxky_energy_maps(run_dir, args.index)
 
@@ -75,16 +78,17 @@ def main(argv=None):
     kx_limit = (MODES_SHOWN + 0.5) * (kx[1] - kx[0])
     ky_limit = (MODES_SHOWN + 0.5) * (ky[1] - ky[0])
 
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5.2), constrained_layout=True)
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5.2))
     titles = (r"$k_\parallel = 0$", r"$k_\parallel \neq 0$ (summed over $k_\parallel$)")
     for ax, energy_map, title in zip(axes, (kpar0_map, waves_map), titles):
         # pcolormesh wants (ky, kx) ordering, hence the transpose.
         mesh = ax.pcolormesh(kx, ky, np.clip(energy_map.T, smallest, None), norm=norm, cmap="magma", shading="nearest")
         ax.set(xlabel=r"$k_x$", ylabel=r"$k_y$", aspect="equal", title=title,
                xlim=(-kx_limit, kx_limit), ylim=(-ky_limit, ky_limit))
+        ax.grid(False)  # grid lines would hide the individual modes
     fig.colorbar(mesh, ax=axes.tolist(), label=r"$\delta\rho$ entropy energy per mode")
 
-    fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: $\\delta\\rho$ energy in the $(k_x, k_y)$ plane, t = {time:g}")
+    fig.suptitle(rf"{run_name(run_dir)}: $\delta\rho$ energy in the $(k_x, k_y)$ plane, t = {time:g}")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

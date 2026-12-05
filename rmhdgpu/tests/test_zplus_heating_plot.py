@@ -9,7 +9,6 @@ from vis import plot_zplus_heating as heating
 from vis.run_quantities import load_run
 
 
-ALL_ROWS = np.array([True, True, True])
 AUTO_DISSIPATION = '[dissipation]\nmode = "auto"\nn_perp = 1\nnu_par = 0.0\n'
 PLUS_FORCING = (
     '[forcing]\nuse_forcing = true\ntype = "controlled_shell"\n'
@@ -72,18 +71,22 @@ def write_check_files(run_dir, *, config, spectra):
             writer.writerow([time, 0, "z_minus", kperp, 100.0])  # Must be ignored.
 
 
-def test_estimates_window_means_and_loss_shares(tmp_path, columns):
+def test_estimates_window_means_and_loss_shares(tmp_path, columns, capsys):
     run = run_for(tmp_path, columns)
     np.testing.assert_allclose(run.q_dcf_predicted, DCF_ISOTROPIC)
     np.testing.assert_allclose(run.q_ccr_predicted, DCF_ISOTROPIC * ISO)
     np.testing.assert_allclose(run.q_ccr, [1, 2, 3])  # -w_plus_rhs_dissipation
-    means = heating.window_means(run, ALL_ROWS)
-    assert means["DCF"] == pytest.approx((26 / 3, 11.5 / 3))
-    assert means["CCR"] == pytest.approx((2, 11.5 / 3 * ISO))
-    assert heating.loss_shares(means) == pytest.approx({"DCF": (26 / 3) / (32 / 3), "CCR": 2 / (32 / 3)})
+
+    # The printed window means over every row: DCF (26/3, 11.5/3), CCR (2, 11.5/3 * ISO),
+    # so DCF is 26/3 of the 32/3 measured loss.
+    heating.main([str(run.run_dir), "--tail-fraction", "1"])
+    printed = capsys.readouterr().out
+    assert "DCF  measured 8.667  estimate 3.833  ratio 2.26" in printed
+    assert f"CCR  measured 2  estimate {11.5 / 3 * ISO:.4g}" in printed
+    assert "share of the measured z+ loss: DCF 81%, CCR 19%" in printed
     # Only the window rows enter the means.
-    later = heating.window_means(run, columns["time"] >= 1)
-    assert later["DCF"] == pytest.approx((13, 4.25))
+    heating.main([str(run.run_dir), "--tmin", "1"])
+    assert "DCF  measured 13  estimate 4.25" in capsys.readouterr().out
 
 
 def test_measured_z_plus_x_replaces_isotropy(tmp_path, columns):
@@ -102,10 +105,10 @@ def test_stratification_sign(tmp_path, columns, K_rho0, minus_g_f_rho):
     np.testing.assert_allclose(run.q_ccr_predicted, np.abs(run.q_dcf_predicted) * ISO, atol=1e-12)
 
 
-def test_zero_estimate_gives_no_ratio(tmp_path, columns):
-    means = heating.window_means(run_for(tmp_path, columns, K_rho0=0.25), ALL_ROWS)  # F_rho = 0
-    assert means["DCF"][1] == 0.0
-    assert np.isnan(heating.ratio(*means["DCF"]))
+def test_zero_estimate_gives_no_ratio(tmp_path, columns, capsys):
+    run = run_for(tmp_path, columns, K_rho0=0.25)  # F_rho = 0
+    heating.main([str(run.run_dir), "--tail-fraction", "1"])
+    assert "DCF  measured 8.667  estimate 0  ratio nan" in capsys.readouterr().out
 
 
 def test_hyperviscosity_order_needs_one_k_perp_only_damping_of_psi_and_omega():
@@ -150,20 +153,21 @@ def test_panels_draw_measured_and_estimate_and_the_title_gives_the_loss_shares(t
         figures.append({
             "scales": [ax.get_yscale() for ax in fig.axes],
             "curves": [[line.get_ydata() for line in ax.lines[:2]] for ax in fig.axes],
+            "styles": [[line.get_linestyle() for line in ax.lines[:2]] for ax in fig.axes],
             "title": fig._suptitle.get_text(),
         })
         plt.close(fig)
 
     monkeypatch.setattr(heating, "finalize_figure", capture)
-    run = run_for(tmp_path, columns)
-    heating.plot_heating(run, ALL_ROWS, heating.window_means(run, ALL_ROWS), tmp_path / "a.png",
-                         label="Krho0_2.0/run")
+    run_dir = write_run(tmp_path / "Krho0_2.0" / "run", columns)
+    heating.main([str(run_dir), "--tail-fraction", "1"])
     figure = figures[0]
     assert figure["scales"] == ["linear", "linear"]
     np.testing.assert_allclose(figure["curves"][0][0], [0, 8, 18])
     np.testing.assert_allclose(figure["curves"][0][1], DCF_ISOTROPIC)
     np.testing.assert_allclose(figure["curves"][1][1], DCF_ISOTROPIC * ISO)
-    assert figure["title"].startswith("Krho0_2.0/run | window $t$ = 0 to 2")
+    assert figure["styles"] == [["-", "--"], ["-", "--"]]  # measured solid, estimate dashed
+    assert figure["title"].startswith("Krho0_2.0/run: heating of $z^+$, window t = 0 to 2")
     assert "DCF 81%, CCR 19%" in figure["title"]  # 26/3 and 2 of the 32/3 total.
 
 

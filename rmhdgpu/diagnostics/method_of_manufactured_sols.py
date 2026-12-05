@@ -29,7 +29,7 @@ Reference equations encoded (code-consistent form, gamma = 5/3):
                + alpha*K_b0*dy(phi) - alpha*(K_p0/gamma)*dy(phi)
     s_t      = K_s*dy(phi) - {phi,s}
 
-Run:  python testing_folder/mms_rmhd_by_nokia_s.py
+Run:  python -m rmhdgpu.diagnostics.method_of_manufactured_sols
 """
 
 from __future__ import annotations

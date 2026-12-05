@@ -4,7 +4,7 @@
 # gradients some of the injected z+ also leaks linearly into z- and the
 # compressive fields. Try a few tau_F values to see which holds the amplitude.
 title = "Nokia rho controlled forcing: target amplitude"
-output_dir = "forcing_with_g/Krho0_3.0/ener_4.0_target_4.0_par_diss"
+output_dir = "forcing_with_g/g_0.25/K_rho_0.3_ener_2.25_target_3.0_Lz"
 
 [equations]
 type = "inhomogeneous_rmhd_rho"
@@ -14,6 +14,7 @@ mode = "nonlinear"
 Nx = 32
 Ny = 32
 Nz = 32
+Lz = 1.57079632679
 
 [time]
 tmax = 400.0
@@ -42,9 +43,9 @@ project_kpar0 = true
 [physics]
 vA = 1.0
 cs2_over_vA2 = 0.1
-K_rho0 = 3.0
-g = 0.1
-K_p0 = 1.667
+K_rho0 = 0.3
+g = 0.25
+K_p0 = 0.0
 
 [initial_condition]
 type = "random_spectrum_one_wave"
@@ -56,7 +57,7 @@ n_min_prl = 1.0
 n_max_prl = 3.0
 alpha = 4.67
 alpha_prl = 1.67
-init_energy = 4.0
+init_energy = 2.25
 seed = 1
 exclude_kpar0 = false
 
@@ -85,7 +86,7 @@ control = "target"
 target_scope = "branch_total"
 target_basis = "elsasser"
 target_quantity = "rms"
-target_value = 4.0
+target_value = 3.0
 tau_F = 0.1
 startup_energy_fraction = 1.0
 
@@ -93,7 +94,7 @@ startup_energy_fraction = 1.0
 mode = "auto"
 n_perp = 3
 n_par = 3
-nu_par = 2.0e-10
+nu_par = 0.0
 kd_fraction = 0.8
 shell_half_width = 0.5
 update_every = 10

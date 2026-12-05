@@ -4,6 +4,7 @@ import csv
 
 import numpy as np
 import pytest
+from matplotlib.colors import to_hex
 
 from vis import plot_flux_closure as closure
 from vis.run_quantities import load_run
@@ -119,22 +120,26 @@ def test_main_writes_figure_and_summary(tmp_path, monkeypatch):
     assert output == tmp_path / "runs" / "flux_closure.png" and output.exists()
     with output.with_suffix(".csv").open(encoding="utf-8", newline="") as handle:
         rows = {row["run"]: row for row in csv.DictReader(handle)}
-    assert float(rows["down"]["V_rho_normalized"]) == pytest.approx(1.0)
-    assert float(rows["counter"]["V_rho_normalized"]) == pytest.approx(-1.0)
-    assert float(rows["down"]["V_psi_over_F_z_l"]) == pytest.approx(0.25)
-    assert rows["no_flux"]["V_rho_x"] == "nan" and rows["no_flux"]["V_psi_x"] == "nan"
+    assert float(rows["runs/down"]["V_rho_normalized"]) == pytest.approx(1.0)
+    assert float(rows["runs/counter"]["V_rho_normalized"]) == pytest.approx(-1.0)
+    assert float(rows["runs/down"]["V_psi_over_F_z_l"]) == pytest.approx(0.25)
+    assert rows["runs/no_flux"]["V_rho_x"] == "nan" and rows["runs/no_flux"]["V_psi_x"] == "nan"
     # The image and CSV sit beside the runs; remove them so the wildcard below matches runs only.
     output.unlink()
     output.with_suffix(".csv").unlink()
 
-    # Default panels: V_rho and V_psi, both log-log against chi_A.
+    # Default panels: V_rho and V_psi, both against chi_A, symlog since some ratios are negative.
     fig = figures[0]
     assert "t in [1, end]" in fig.get_suptitle()
     ax_rho, ax_psi = fig.axes
     for ax in (ax_rho, ax_psi):
-        assert ax.get_xscale() == ax.get_yscale() == "log"
-        assert not ax.containers  # No error bars.
+        assert ax.get_xscale() == "log" and ax.get_yscale() == "symlog"
         np.testing.assert_allclose(ax.lines[0].get_xdata(), [2.0] * 3)
+    # Measured and estimate share the panel's colour; the estimate is dashed or hollow.
+    assert to_hex(ax_rho.lines[1].get_color()) == to_hex(ax_rho.lines[0].get_color())
+    assert ax_rho.lines[1].get_linestyle() == "--"
+    assert to_hex(ax_psi.lines[1].get_markeredgecolor()) == to_hex(ax_psi.lines[0].get_color())
+    assert ax_psi.lines[1].get_markerfacecolor() == "none"
     np.testing.assert_allclose(ax_rho.lines[1].get_ydata(), [0.5, 0.5])
     np.testing.assert_allclose(ax_psi.lines[1].get_ydata(), [0.125] * 3)
     np.testing.assert_allclose(ax_psi.lines[2].get_ydata(), [0.25, 0.25])
@@ -148,12 +153,13 @@ def test_main_writes_figure_and_summary(tmp_path, monkeypatch):
     # Window t = 1, 2, 3: rms(drho) = 2, 4, 8.
     np.testing.assert_allclose(ax_drho.lines[0].get_ydata(), [14 / 3] * 3)
     labels = ax_drho.get_legend_handles_labels()[1]
-    assert len(labels) == 1 and labels[0].startswith("measured")
+    assert labels == ["measured"]
+    assert (tmp_path / "drho.csv").is_file()  # The CSV follows --output.
 
 
 def test_panels_option_rejects_unknown_names():
     with pytest.raises(SystemExit):
-        closure.build_parser().parse_args(["RUN", "--panels", "V_phi"])
+        closure.main(["RUN", "--panels", "V_phi"])
 
 
 def test_density_uses_ratio_of_means_with_changing_projection(tmp_path):

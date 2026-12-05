@@ -25,6 +25,7 @@ def write_run(run_dir, K_p0, g=4.0, with_v_psi_column=True):
         "w_plus_rhs_dissipation": [-2.0] * 4,
         "total_energy_rhs_acr_B": [-p.vA**2 * p.K_b0 * V_PSI_X] * 4,
         "total_energy_rhs_acr_g": [p.g * V_RHO_X] * 4,
+        "total_energy_rhs_acr_th": [7.0] * 4,  # large, so leaking it into Q_ACR would show
     }
     if with_v_psi_column:
         columns["V_psi_x"] = [V_PSI_X] * 4
@@ -58,6 +59,7 @@ def test_q_acr_is_g_times_v_rho_minus_v_psi(tmp_path, K_p0, g, with_v_psi_column
     assert means["pressure_work"] == pytest.approx(-(p.g - p.vA**2 * p.K_b0) * V_PSI_X, rel=1e-9, abs=1e-12)
     assert means["Q_ACR"] == pytest.approx(p.g * (V_RHO_X - V_PSI_X), rel=1e-9)
     assert means["Q_ACR"] == pytest.approx(means["Y_B"] + means["Y_g"] + means["pressure_work"], rel=1e-12)
+    assert means["Y_th"] == pytest.approx(7.0)  # plotted and saved, but not in Q_ACR
 
 
 def test_no_pressure_gradient_needs_no_v_psi(tmp_path):

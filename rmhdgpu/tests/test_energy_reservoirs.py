@@ -472,16 +472,17 @@ def test_run_writes_closed_reservoir_budgets_and_z_profiles(tmp_path, equation_s
         assert script.main([str(settings.output_dir)]).is_file()
     plot_energy_budgets.main([str(settings.output_dir), "--average", "2", "--separate", "--hide", "dissipation"])
     plot_energy_terms.main([str(settings.output_dir), "--hide", "dissipation"])
-    assert all((settings.output_dir / f"budget_{name}.png").is_file() for name in ALL)
+    assert all((settings.output_dir / f"energy_budgets_{name}.png").is_file() for name in ALL)
 
     from vis import plot_dcf_ccr_acr, plot_local_budget_signs
 
     assert plot_dcf_ccr_acr.main([str(settings.output_dir), "--average", "2"]).is_file()
 
+    signs_dir = settings.output_dir / "local_budget_signs"
     plot_local_budget_signs.main([str(settings.output_dir)])
-    assert not (settings.output_dir / "local_budget_w_p.png").exists()
+    assert not (signs_dir / "w_p.png").exists()
     plot_local_budget_signs.main([str(settings.output_dir), "--energy", "all"])
-    assert all((settings.output_dir / f"local_budget_{name}.png").is_file() for name in ALL)
+    assert all((signs_dir / f"{name}.png").is_file() and (signs_dir / f"{name}.csv").is_file() for name in ALL)
     with (settings.output_dir / "energy_terms.csv").open() as handle:
         shares = {}
         for row in csv.DictReader(handle):

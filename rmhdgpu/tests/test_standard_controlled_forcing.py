@@ -90,7 +90,7 @@ def test_no_implicit_wave_action_units_for_standard_equation(tmp_path):
         resolve_run_settings(runfile_path=path)
 
 
-@pytest.mark.parametrize("example", ["controlled_target_s09", "controlled_power_alfvenic"])
+@pytest.mark.parametrize("example", ["controlled_power_alfvenic"])
 def test_controlled_examples_round_trip_resolved_inputs(tmp_path, example):
     """A saved resolved document remains a complete, equivalent run input."""
     root = Path(__file__).resolve().parents[2]
@@ -112,7 +112,7 @@ def test_controlled_examples_round_trip_resolved_inputs(tmp_path, example):
 ])
 def test_controlled_inputs_reject_explicit_stochastic_settings(tmp_path, stochastic):
     root = Path(__file__).resolve().parents[2]
-    settings = resolve_run_settings(runfile_path=root / "examples/controlled_target_s09.input")
+    settings = resolve_run_settings(runfile_path=root / "examples/controlled_power_alfvenic.input")
     document = settings.resolved_document
     document["forcing"].update(stochastic)
     path = tmp_path / "mixed.input"

@@ -110,7 +110,6 @@ def test_old_csv_leaves_the_eq47_estimate_empty(run_dir, time_column, capsys):
 
 def test_old_csv_plots_the_measured_curve_and_names_the_empty_ones(run_dir, monkeypatch):
     write_old_csv(run_dir)
-    run = load_run(run_dir, ["db_par"])
     notes = []
 
     def capture_notes(fig, *, output_path, show, plt):
@@ -118,17 +117,18 @@ def test_old_csv_plots_the_measured_curve_and_names_the_empty_ones(run_dir, monk
         plt.close(fig)
 
     monkeypatch.setattr(projection, "finalize_figure", capture_notes)
-    projection.plot_series(run, ["db_par"], run_dir / "unused.png")
+    projection.main([str(run_dir), "--fields", "db_par"])
     field, reflection, elsasser, perp = notes
-    assert field == ["No data in this CSV for:\nSlaved estimate (Eq. 47)"]
-    assert len(reflection) == 1 and "Measured" in reflection[0]
+    assert field == ["No data in this CSV for:\nestimate (Eq. 47)"]
+    assert len(reflection) == 1 and "measured" in reflection[0]
     assert len(elsasser) == 1 and "z^+" in elsasser[0] and "z^-" in elsasser[0]
     assert len(perp) == 1
 
 
 def test_csv_measured_chi_and_title_average(run_dir, monkeypatch):
-    write_columns(run_dir, {"time": [0, 1, 2], "w_plus": [1, 4, 1], "k_perp_plus": [2, 3, 2],
-                            "k_prl_plus": [1, 1, 0], "db_par_rms": [3, 6, 3]})
+    columns = {"time": [0, 1, 2], "w_plus": [1, 4, 1], "k_perp_plus": [2, 3, 2],
+               "k_prl_plus": [1, 1, 0], "db_par_rms": [3, 6, 3]}
+    write_columns(run_dir, columns)
     run = load_run(run_dir, ["db_par"])
     np.testing.assert_allclose(run.chi_a, [2, 6, np.nan], equal_nan=True)
 
@@ -139,11 +139,11 @@ def test_csv_measured_chi_and_title_average(run_dir, monkeypatch):
         plt.close(fig)
 
     monkeypatch.setattr(projection, "finalize_figure", capture_title)
-    projection.plot_series(run, ["db_par"], run_dir / "unused.png")
-    assert r"mean measured $\chi_A$ = 4" in titles[-1]
-    run.chi_a[:] = np.nan
-    projection.plot_series(run, ["db_par"], run_dir / "unused.png")
-    assert r"mean measured $\chi_A$ = n/a" in titles[-1]
+    projection.main([str(run_dir), "--fields", "db_par"])
+    assert r"mean $\chi_A$ = 4" in titles[-1]
+    write_columns(run_dir, {**columns, "k_prl_plus": [0, 0, 0]})  # chi_A undefined everywhere
+    projection.main([str(run_dir), "--fields", "db_par"])
+    assert r"mean $\chi_A$ = n/a" in titles[-1]
 
 
 def test_eq73_csv_values_and_zero_z_plus(run_dir):
@@ -178,10 +178,13 @@ def test_panels_show_the_fields_then_eq73_z_and_perp_amplitudes(run_dir, monkeyp
         assert len(visible) == 6
         assert not any(ax.yaxis.get_major_formatter().get_useOffset() for ax in visible)
         assert not any(ax.texts for ax in visible)  # Every curve has data.
+        # Measured solid and estimate dashed, in the quantity's colour.
+        for ax in visible[:4]:
+            assert [line.get_linestyle() for line in ax.lines] == ["-", "--"]
+            assert ax.lines[0].get_color() == ax.lines[1].get_color()
         ax = visible[3]
-        assert ratio_label in ax.get_title()
-        assert ratio_label in ax.lines[0].get_label()
-        assert "dimensionless" in ax.get_ylabel()
+        assert ratio_label in ax.get_ylabel()
+        assert ax.lines[0].get_label() == "measured"
         np.testing.assert_allclose(ax.lines[0].get_ydata(), run.z_ratio)
         np.testing.assert_allclose(ax.lines[1].get_ydata(), run.z_ratio_predicted)
         # Elsasser and perpendicular amplitudes are shown divided by vA = 2; b_perp is in
@@ -195,7 +198,7 @@ def test_panels_show_the_fields_then_eq73_z_and_perp_amplitudes(run_dir, monkeyp
         plt.close(fig)
 
     monkeypatch.setattr(projection, "finalize_figure", check_figure)
-    projection.plot_series(run, FIELDS, run_dir / "unused.png")
+    projection.main([str(run_dir)])
 
 
 def test_cli_saves_selected_field(run_dir):

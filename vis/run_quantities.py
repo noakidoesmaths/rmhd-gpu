@@ -57,6 +57,7 @@ In Spyder:
 from __future__ import annotations
 
 import csv
+import os
 from dataclasses import dataclass
 from glob import glob
 from pathlib import Path
@@ -75,19 +76,22 @@ from rmhdgpu.equations.rmhd_by_nokia_rho import derived_parameters
 
 FIELDS = ("drho", "du_par", "db_par")
 
-# Plot labels and colours of the compressive fields, shared by every vis script.
-FIELD_LABELS = {
+# The compressive fields in the normalised units of `slaved_field_units`, as
+# mathtext without the $ signs (for axis labels such as rms(...)). Colours and
+# the plain field labels live in vis/_matplotlib.py.
+AMPLITUDE_LABELS = {
     "drho": r"\delta\rho/\rho_0",
     "du_par": r"\delta u_\parallel/v_A",
     "db_par": r"(v_A^2/v_S^2)\,\delta B_\parallel/B_0",
 }
-FIELD_COLORS = {"drho": "tab:blue", "du_par": "tab:green", "db_par": "tab:orange"}
 
 # Current column name -> name used in CSVs written before 2026-10-08.
 OLD_COLUMN_NAMES = {
     "time": "t",
     "k_perp_plus": "w_plus_kperp",
     "k_prl_plus": "w_plus_kprl",
+    "k_perp_minus": "w_minus_kperp",
+    "k_prl_minus": "w_minus_kprl",
 }
 
 
@@ -308,18 +312,10 @@ def load_run(run_dir, fields=FIELDS):
         v_rho_x_predicted=eta_turb * f_rho,
         v_psi_x=v_psi_x,
         v_psi_x_predicted=eta_turb * f_psi,
- 
-        # DCF
         q_dcf=column(columns, "q_dcf"),
-        q_dcf_predicted= -(p.g * f_rho * l_perp * z_plus_x**2)/(2.0 * z_plus),
-        # An alternative line incase there's an NaN data
-        # q_dcf_predicted= -p.g * f_rho * safe_divide(l_perp * z_plus_x**2, 2.0 * z_plus),
-        
-        # CCR
+        q_dcf_predicted=dcf_heating_estimate(p.g, f_rho, eta_turb),
         q_ccr=-column(columns, "w_plus_rhs_dissipation"),
-        # q_ccr_estimate
-        # abs(g * f_rho) * l_perp * z_plus_x / 4.0
-        q_ccr_predicted=abs(p.g * f_rho) * l_perp * z_plus_x / 4.0,
+        q_ccr_predicted=ccr_heating_estimate(p.g, f_rho, z_plus_x, l_perp),
         q_ccr_from_z_minus=column(columns, "w_plus") * z_minus * k_perp,
     )
 
@@ -360,33 +356,9 @@ def run_window(run, *, tmin=None, tmax=None, tail_fraction=0.4):
         raise ValueError(f"{run.run_dir.name}: {error}") from None
 
 
-# The six energy reservoirs of the inhomogeneous sets, and how the reservoir
-# plots (plot_energy_*.py) label and colour them and their budget terms.
+# The six energy reservoirs of the inhomogeneous sets. Their labels and colours,
+# and those of their budget terms, live in vis/_matplotlib.py.
 RESERVOIRS = ("w_plus", "w_minus", "w_par_u", "w_par_b", "w_p", "w_s")
-RESERVOIR_LABELS = {
-    "w_plus": r"$W^+$",
-    "w_minus": r"$W^-$",
-    "w_par_u": r"$W_\parallel^u$",
-    "w_par_b": r"$W_\parallel^B$",
-    "w_p": r"$W^p$",
-    "w_s": r"$W_s$",
-}
-RESERVOIR_COLORS = {"w_plus": "tab:red", "w_minus": "tab:cyan", "w_par_u": "tab:green",
-                    "w_par_b": "tab:orange", "w_p": "tab:brown", "w_s": "tab:blue"}
-TERM_LABELS = {
-    "buoyancy": "buoyancy",
-    "drive_KB": r"$\mathcal{K} B$ drive",
-    "drive_KBKp": r"$\mathcal{K} B,\ \mathcal{K} p$ drive",
-    "drive_Ks": r"$\mathcal{K} s$ drive",
-    "exchange_lin": r"linear exchange ($\partial_z$)",
-    "exchange_nl": r"nonlinear exchange ($\delta B_\perp\cdot\nabla$)",
-    "dissipation": "dissipation",
-    "forcing": "forcing",
-    "projection": "projection",
-}
-TERM_COLORS = {"buoyancy": "tab:purple", "drive_KB": "tab:olive", "drive_KBKp": "tab:brown",
-               "drive_Ks": "tab:olive", "exchange_lin": "tab:blue", "exchange_nl": "tab:cyan",
-               "dissipation": "tab:red", "forcing": "tab:green", "projection": "tab:gray"}
 
 
 def budget_rows(times, *, tmin=None, tmax=None, tail_fraction=0.4):
@@ -433,11 +405,14 @@ def describe_window(tmin=None, tmax=None, tail_fraction=0.4):
 
 
 def default_output_dir(run_dirs):
-    """Where a plot of these runs goes: inside the run for one run, else the folder holding them all."""
+    """Where a plot of these runs goes: inside the run for one run, else the folder holding them all.
+
+    Runs in different folders give their deepest common folder, never the
+    current working directory, so a plot cannot land in the repository root.
+    """
     if len(run_dirs) == 1:
         return Path(run_dirs[0])
-    parents = {Path(path).parent for path in run_dirs}
-    return parents.pop() if len(parents) == 1 else Path.cwd()
+    return Path(os.path.commonpath([Path(path).resolve().parent for path in run_dirs]))
 
 
 def write_summary_csv(rows, path):

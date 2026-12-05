@@ -1,22 +1,41 @@
-.venv/*
-.venv-local/*
-sanity_plots/*
-quick_tests/*
-*.pyc
+# Python / tooling
 __pycache__/
+*.pyc
 *.egg-info/
+.pytest_cache/
+.venv/
+.venv-local/
 .codex
+.claude
 
-# Ignore SLURM / GPU job logs
+# Editor and OS files
+.spyproject/
+.DS_Store
+*.save
+
+# SLURM / GPU job logs
 *.out
-slurm-*.out
-dcgm-*.out
 *.slurm
 
-# Ignore nano/editor backups
-*.save
-# Ignore simulation outputs
-examples/outputs_*/
+# Simulation outputs: anything a run or a vis script writes.
+# Run directories hold input_copy.input and resolved_config.toml next to the
+# CSV/HDF5 outputs; the case .input files themselves stay tracked.
+*.log
+*.csv
+*.png
+*.mp4
+*.h5
+input_copy.input
+resolved_config.toml
+fullfields/
+examples/outputs*/
+examples/*/
+rmhdgpu/diagnostics/kz_scan/
+/output/
+sanity_plots/
+quick_tests/
+
+# Personal working inputs that are not shared examples
 examples/nokias_inhomo_rho.input
 examples/nokias_inhomo_s.input
 examples/controlled*
@@ -24,13 +43,5 @@ examples/rho_Kp0_*
 examples/Kp0_forcing*
 examples/forcing_with_g*
 
-# Ignore generated files
-*.log
-*.csv
-*.png
-*.mp4
-
-.claude
-/output/
-/examples/outputs/
+# Local reference material (papers)
 /docs/

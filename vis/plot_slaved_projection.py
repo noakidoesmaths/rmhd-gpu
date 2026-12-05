@@ -1,97 +1,40 @@
-"""Compare measured compressive and reflected-wave amplitudes with the slaved estimates.
+"""Measured compressive and reflected-wave amplitudes against their slaved estimates, over time.
 
 Squire et al., arXiv:2607.08036, Eqs. (46)-(48) and (73), for
 inhomogeneous_rmhd_rho runs, whose background gradients all point along x.
-Everything is read from scalar_diagnostics.csv and input_copy.input, so no
-full-field snapshots are needed. Every quantity plotted here (z±, l_perp, the
-alignment, chi_A and the Eq. 47 and Eq. 73 estimates) is defined in
-vis/run_quantities.py; this script only draws them:
+Every quantity (z+-, l_perp, the alignment rms(z+_x)/z+_rms, chi_A and the
+estimates) comes from vis/run_quantities.py:
 
     Eq. (47): rms(f)          ~ |F_f| l_perp alignment        f = drho, du_par, db_par
     Eq. (73): z-_rms / z+_rms ~ l_perp |g| rms(drho) / z+_rms^2
 
-Both estimates are mixing-length arguments, so expect agreement up to an O(1)
-factor, not a pointwise match. Eq. (73) is divided by z+_rms so that both of
-its curves are dimensionless. There is no curvature term in this model.
+Both are mixing-length estimates, so expect agreement up to an O(1) factor,
+not a pointwise match. Panels, three per row: one per compressive field
+(--fields), then z-/z+, then z+_rms/vA and z-_rms/vA, then rms(delta u_perp)/vA
+and rms(delta B_perp)/B_0. The last two show whether z+ is still decaying.
+Measured curves are solid and estimates dashed, in the quantity's colour.
 
-Panels, three per row: one per compressive field (measured RMS against
-Eq. 47), then z-/z+ against Eq. (73), then z+_rms/vA and z-_rms/vA, then
-delta u_perp/vA and delta B_perp/B_0. The last two show whether z+ is still
-decaying, which matters when deciding whether a time window can be treated as
-steady state.
+A column an older CSV lacks reads as NaN: its curve is left empty and the
+panel names it. CSVs written before 2026-09-23 have no w_plus_align, so they
+plot without the Eq. (47) estimate.
 
-A column that an older CSV lacks is read as NaN, so its curve is left empty and
-the panel names the curve that has no data. For example, CSVs written before
-2026-09-23 have no w_plus_align column, so they plot without the Eq. (47) line.
+Reads scalar_diagnostics.csv and input_copy.input.
 
-Examples (also usable as main([...]) in Spyder):
     python vis/plot_slaved_projection.py RUN_DIRECTORY
     python vis/plot_slaved_projection.py RUN_DIRECTORY --fields drho db_par --show
 """
 
-from __future__ import annotations
-
 import argparse
-from pathlib import Path
 import sys
+from pathlib import Path
 
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
 
-from vis._matplotlib import finalize_figure, import_pyplot
-from vis.run_quantities import FIELD_COLORS as COLORS, FIELD_LABELS as LABELS, FIELDS, load_run
-
-
-def plot_compressive_panel(ax, run, name):
-    """Measured RMS of one compressive field against its Eq. (47) estimate."""
-    ax.plot(run.times, run.measured[name], lw=2, color=COLORS[name], label="Measured RMS")
-    if run.drives[name] == 0.0:
-        ax.axhline(0.0, color="black", ls="--", lw=1.6, label="Slaved estimate: zero drive")
-    else:
-        ax.plot(run.times, run.predicted[name], "k--", lw=1.6, label="Slaved estimate (Eq. 47)")
-    ax.set(xlabel="Time", ylabel=rf"RMS of ${LABELS[name]}$",
-           title=rf"Plot of measured and predicted ${LABELS[name]}$" + "\nagainst time")
-
-
-def plot_reflection_panel(ax, run):
-    """Measured z-/z+ against the Eq. (73) estimate."""
-    ratio = r"z^-_{\rm rms}/z^+_{\rm rms}"
-    ax.plot(run.times, run.z_ratio, color="tab:purple", lw=2, label=rf"Measured ${ratio}$")
-    ax.plot(run.times, run.z_ratio_predicted, "k--", lw=1.6,
-            label=r"$(\ell_\perp/(z^+_{\rm rms})^2)\,|-g\,\delta\rho/\rho_0|_{\rm rms}$")
-    ax.set(xlabel="Time", ylabel="RMS amplitude ratio (dimensionless)",
-           title=rf"${ratio}$: measured and estimated")
-
-
-def plot_elsasser_panel(ax, run):
-    """z+_rms/vA and z-_rms/vA against time."""
-    ax.plot(run.times, run.z_plus / run.p.vA, color="tab:red", lw=2, label=r"$z^+_{\rm rms}/v_A$")
-    ax.plot(run.times, run.z_minus / run.p.vA, color="tab:cyan", lw=2, label=r"$z^-_{\rm rms}/v_A$")
-    ax.set(xlabel="Time", ylabel=r"$z^\pm_{\rm rms}/v_A$ (dimensionless)",
-           title="Elsasser amplitudes: launched and reflected wave")
-
-
-def plot_perp_amplitude_panel(ax, run):
-    """rms(delta u_perp)/vA and rms(delta B_perp)/B_0 against time."""
-    # b_perp is in Alfven units, so b_perp_rms/vA is delta B_perp/B_0.
-    ax.plot(run.times, run.u_perp / run.p.vA, color="tab:olive", lw=2,
-            label=r"$\delta u_{\perp,\rm rms}/v_A$")
-    # Dashed, because the two overlap in a nearly pure z+ run, where u_perp = -b_perp.
-    ax.plot(run.times, run.b_perp / run.p.vA, color="tab:brown", lw=2, ls="--",
-            label=r"$\delta B_{\perp,\rm rms}/B_0$")
-    ax.set(xlabel="Time", ylabel="RMS amplitude (dimensionless)",
-           title="Perpendicular velocity and magnetic field")
-
-
-def note_missing_curves(ax):
-    """Name the curves with no data, usually because an older CSV lacks their columns."""
-    missing = [line.get_label() for line in ax.lines if not np.isfinite(line.get_ydata()).any()]
-    if missing:
-        ax.text(0.5, 0.5, "No data in this CSV for:\n" + "\n".join(missing),
-                transform=ax.transAxes, ha="center", va="center", fontsize=8, wrap=True,
-                bbox=dict(facecolor="white", edgecolor="0.7", alpha=0.9))
+from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import AMPLITUDE_LABELS, FIELDS, load_run
 
 
 def finite_mean(values, fmt):
@@ -100,73 +43,80 @@ def finite_mean(values, fmt):
     return format(finite.mean(), fmt) if finite.size else "n/a"
 
 
-def figure_title(run):
-    p = run.p
-    return (
-        f"{run.run_dir.name}: slaved amplitudes | "
-        rf"$g$ = {p.g:.4g}, $\chi$ = {p.chi:g}, $K_\rho$ = {p.K_rho0:g}" + "\n"
-        rf"mean RMS$(z^+_x)/z^+_{{\rm rms}}$ = {finite_mean(run.alignment, '.3f')} "
-        rf"(isotropic: {1.0 / np.sqrt(2.0):.3f}) | "
-        rf"mean measured $\chi_A$ = {finite_mean(run.chi_a, '.3g')}"
-    )
-
-
-def plot_series(run, fields, output_path, show=False):
-    """Compressive panels, then the Eq. (73) ratio, z+/z- and u_perp/b_perp, three per row."""
-    plt = import_pyplot(show=show)
-    panel_count = len(fields) + 3
-    rows = int(np.ceil(panel_count / 3))
-    fig, axes = plt.subplots(
-        rows, 3, figsize=(17.0, 5.0 * rows),
-        constrained_layout=True, squeeze=False,
-    )
-    axes = axes.ravel()
-
-    for ax, name in zip(axes, fields):
-        plot_compressive_panel(ax, run, name)
-    plot_reflection_panel(axes[len(fields)], run)
-    plot_elsasser_panel(axes[len(fields) + 1], run)
-    plot_perp_amplitude_panel(axes[len(fields) + 2], run)
-
-    for ax in axes[:panel_count]:
-        note_missing_curves(ax)
-        # No additive offset: a nearly flat curve (e.g. 1.732 +- 1e-5) would otherwise get
-        # tiny tick labels plus an easily missed "+1.732", which looks like a tiny amplitude.
-        ax.ticklabel_format(axis="y", useOffset=False)
-        ax.grid(alpha=0.3)
-        ax.legend(fontsize=9)
-    for ax in axes[panel_count:]:
-        ax.set_visible(False)
-
-    fig.suptitle(figure_title(run), fontsize=10)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    finalize_figure(fig, output_path=output_path, show=show, plt=plt)
-
-
-def build_parser():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("path", type=Path,
-                        help="Run directory containing input_copy.input and scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory with input_copy.input and scalar_diagnostics.csv.")
     parser.add_argument("--fields", nargs="+", choices=FIELDS, default=list(FIELDS),
-                        help="Compressive panels to show; the Eq. (73), z+/z- and u_perp/b_perp panels are always added.")
+                        help="Compressive panels to show; the z-/z+, z+- and u_perp/b_perp panels are always added.")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/slaved_projection.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
-    return parser
-
-
-def main(argv=None) -> Path:
-    parser = build_parser()
     args = parser.parse_args(argv)
-    run_dir = args.path.expanduser().resolve()
+
+    run_dir = args.run_dir.expanduser().resolve()
+    output = args.output or run_dir / "slaved_projection.png"
     try:
         run = load_run(run_dir, args.fields)
     except ValueError as error:
         parser.error(str(error))
+    t, v_a = run.times, run.p.vA
 
-    output_path = (run_dir / "slaved_projection.png" if args.output is None
-                   else args.output.expanduser().resolve())
-    plot_series(run, args.fields, output_path, args.show)
-    return output_path
+    plt = import_pyplot(show=args.show)
+    n_panels = len(args.fields) + 3
+    rows = int(np.ceil(n_panels / 3))
+    fig, axes = plt.subplots(rows, 3, figsize=(17.0, 5.0 * rows), squeeze=False)
+    axes = axes.ravel()
+    for ax in axes[n_panels:]:
+        ax.set_visible(False)
+    ax_ratio, ax_elsasser, ax_perp = axes[len(args.fields):n_panels]
+
+    # One panel per compressive field: measured rms against Eq. (47).
+    for ax, name in zip(axes, args.fields):
+        color = COLORS[name]
+        ax.plot(t, run.measured[name], color=color, label="measured")
+        if run.drives[name] == 0.0:
+            ax.axhline(0.0, color=color, ls="--", label="estimate: zero drive")
+        else:
+            ax.plot(t, run.predicted[name], color=color, ls="--", label="estimate (Eq. 47)")
+        ax.set(ylabel=rf"rms$({AMPLITUDE_LABELS[name]})$", title=LABELS[name])
+
+    # z-/z+ against Eq. (73).
+    ax_ratio.plot(t, run.z_ratio, color=COLORS["z_minus"], label="measured")
+    ax_ratio.plot(t, run.z_ratio_predicted, color=COLORS["z_minus"], ls="--",
+                  label=r"estimate (Eq. 73): $\ell_\perp |g|\,{\rm rms}(\delta\rho/\rho_0)/(z^+_{\rm rms})^2$")
+    ax_ratio.set(ylabel=r"$z^-_{\rm rms}/z^+_{\rm rms}$", title="Reflected over launched wave")
+
+    # The two Elsasser amplitudes.
+    ax_elsasser.plot(t, run.z_plus / v_a, color=COLORS["z_plus"], label=r"$z^+_{\rm rms}/v_A$")
+    ax_elsasser.plot(t, run.z_minus / v_a, color=COLORS["z_minus"], label=r"$z^-_{\rm rms}/v_A$")
+    ax_elsasser.set(ylabel=r"$z^\pm_{\rm rms}/v_A$", title="Elsasser amplitudes")
+
+    # u_perp and b_perp; b_perp is in Alfven units, so b_perp_rms/vA is delta B_perp/B_0.
+    # In a nearly pure z+ run u_perp = -b_perp, so the thick light u_perp shows under the thin b_perp.
+    ax_perp.plot(t, run.u_perp / v_a, color="0.6", lw=2.5, label=r"$\delta u_{\perp,\rm rms}/v_A$")
+    ax_perp.plot(t, run.b_perp / v_a, color="black", lw=1.2, label=r"$\delta B_{\perp,\rm rms}/B_0$")
+    ax_perp.set(ylabel="rms amplitude", title="Perpendicular velocity and field")
+
+    for ax in axes[:n_panels]:
+        # Name the curves with no data, usually because an older CSV lacks their columns.
+        empty = [line.get_label() for line in ax.lines if not np.isfinite(line.get_ydata()).any()]
+        if empty:
+            ax.text(0.5, 0.5, "No data in this CSV for:\n" + "\n".join(empty), transform=ax.transAxes,
+                    ha="center", va="center", wrap=True, bbox=dict(facecolor="white", edgecolor="0.7", alpha=0.9))
+        # No additive offset: a nearly flat curve (e.g. 1.732 +- 1e-5) would otherwise get
+        # tiny tick labels plus an easily missed "+1.732", which looks like a tiny amplitude.
+        ax.ticklabel_format(axis="y", useOffset=False)
+        ax.set_xlabel("time")
+        ax.legend()
+
+    p = run.p
+    fig.suptitle(
+        f"{run_name(run_dir)}: slaved amplitudes\n"
+        rf"$g$ = {p.g:.4g}, $\chi$ = {p.chi:g}, $K_\rho$ = {p.K_rho0:g}, $N^2$ = {p.N_sq:.4g};  "
+        rf"mean rms$(z^+_x)/z^+_{{\rm rms}}$ = {finite_mean(run.alignment, '.3f')} "
+        rf"(isotropic {1.0 / np.sqrt(2.0):.3f});  mean $\chi_A$ = {finite_mean(run.chi_a, '.3g')}"
+    )
+    finalize_figure(fig, output_path=output, show=args.show, plt=plt)
+    return output
 
 
 if __name__ == "__main__":

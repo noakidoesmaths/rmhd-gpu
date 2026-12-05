@@ -7,7 +7,7 @@
 #
 #   d_t E = stratification + dissipation + forcing + ...
 #
-# The scalar output includes `totalc_energy_rhs_stratification`, so this case is
+# The scalar output includes `total_energy_rhs_stratification`, so this case is
 # useful for checking the energy-budget plotting workflow.
 #
 # Use:

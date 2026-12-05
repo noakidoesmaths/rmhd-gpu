@@ -23,9 +23,10 @@ residual d_t W(z) - sum of the terms (not drawn; the residual is only the
 small part of the nonlinear terms that the dealiasing truncation leaves at
 each z, about 1% of d_t W in a 32^3 test run).
 
-Runs made before 2026-11-21 have no `<energy>_dt` profiles. For those the
-script falls back to four budgets (W+, W-, the three slow-mode energies
-together, W_s) without d_t W or residual.
+Reads `z_profiles.csv` (and, for older runs, the vA column of
+`scalar_diagnostics.csv`, or `--vA`). Runs made before 2026-11-21 have no
+`<energy>_dt` profiles. For those the script falls back to four budgets (W+,
+W-, the three slow-mode energies together, W_s) without d_t W or residual.
 
     python vis/plot_z_rms_terms.py RUN_DIRECTORY
     python vis/plot_z_rms_terms.py RUN_DIRECTORY --tmin 5 --show
@@ -42,13 +43,10 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from rmhdgpu.diagnostics.z_profiles import Z_PROFILE_LOCAL_BUDGETS
-from vis._matplotlib import finalize_figure, import_pyplot
-from vis.run_quantities import RESERVOIR_LABELS, TERM_COLORS, TERM_LABELS
+from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import write_summary_csv
 
-TITLES = {**{name: label.replace("$", "") for name, label in RESERVOIR_LABELS.items()},
-          "slow": r"W_\parallel^u + W_\parallel^B + W^p"}
-LABELS = {**TERM_LABELS, "transport": r"transport $\mp v_A\partial_z W$"}
-COLORS = {**TERM_COLORS, "transport": "black"}
+SLOW_LABEL = r"$W_\parallel^u + W_\parallel^B + W^p$"  # the older runs' combined slow-mode budget
 
 
 def main(argv=None):
@@ -58,7 +56,8 @@ def main(argv=None):
     parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--vA", type=float, default=None,
                         help="Alfven speed (older runs only); default: the vA column of scalar_diagnostics.csv.")
-    parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/z_rms_terms.png.")
+    parser.add_argument("--output", type=Path,
+                        help="Image path; default: RUN_DIRECTORY/z_rms_terms.png. The CSV goes next to it.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
@@ -123,8 +122,13 @@ def main(argv=None):
     plt = import_pyplot(show=args.show)
     ncols = 3
     nrows = -(-len(budgets) // ncols)
-    fig, axes = plt.subplots(nrows, ncols, figsize=(19, 4.6 * nrows), constrained_layout=True, squeeze=False)
-    table = []  # (budget, term, rms, mean, share)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(19, 4.8 * nrows), squeeze=False)
+    t_start, t_end = times[window][0], times[window][-1]
+    table = []  # one row per (budget, term), written to the CSV
+
+    def table_row(budget, term, rms_value, mean_value, share):
+        return {"budget": budget, "term": term, "rms_over_z": f"{rms_value:.10e}", "mean": f"{mean_value:.10e}",
+                "rms_share": f"{share:.4f}", "t_start": t_start, "t_end": t_end}
 
     for ax, (budget, terms) in zip(axes.flat, budgets.items()):
         # A term that is exactly zero (e.g. the grad-B drive when K_b0 = 0) is not drawn.
@@ -133,7 +137,7 @@ def main(argv=None):
         term_mean = {term: float(np.mean(values[window])) for term, values in terms.items()}
         total = sum(term_rms.values()) or 1.0
         for term in terms:
-            table.append((budget, term, term_rms[term], term_mean[term], term_rms[term] / total))
+            table.append(table_row(budget, term, term_rms[term], term_mean[term], term_rms[term] / total))
 
         # The rms over z of every term against time; the legend gives each
         # term's share of the summed rms over the shaded window.
@@ -142,27 +146,18 @@ def main(argv=None):
                     label=f"{LABELS.get(term, term)} ({term_rms[term] / total:.0%})")
         if budget in rates:
             residual = rates[budget] - sum(terms.values())
-            table.append((budget, "dt", rms(rates[budget]), float(np.mean(rates[budget][window])), np.nan))
-            table.append((budget, "residual", rms(residual), float(np.mean(residual[window])), np.nan))
-        ax.axvspan(times[window][0], times[window][-1], color="0.9", zorder=0)
+            table.append(table_row(budget, "dt", rms(rates[budget]), float(np.mean(rates[budget][window])), np.nan))
+            table.append(table_row(budget, "residual", rms(residual), float(np.mean(residual[window])), np.nan))
+        ax.axvspan(t_start, t_end, color="0.9", zorder=0)
         ax.ticklabel_format(axis="y", style="sci", scilimits=(-2, 3))
-        ax.set(title=f"${TITLES[budget]}(z)$", xlabel="time", ylabel="rms over z")
-        ax.grid(True, alpha=0.3)
-        ax.legend(fontsize=7, title="share of summed rms in window", title_fontsize=7)
+        ax.set(title=f"{LABELS.get(budget, SLOW_LABEL)} budget", xlabel="time", ylabel="rms over z")
+        ax.legend(title="share of summed rms in window")
     for ax in list(axes.flat)[len(budgets):]:
         ax.axis("off")
 
-    table_path = output.with_suffix(".csv")
-    with table_path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["budget", "term", "rms_over_z", "mean", "rms_share", "t_start", "t_end"])
-        for budget, term, rms_value, mean_value, share in table:
-            writer.writerow([budget, term, f"{rms_value:.10e}", f"{mean_value:.10e}", f"{share:.4f}",
-                             times[window][0], times[window][-1]])
-    print(f"Saved {table_path}")
-
-    fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: size of each local-in-z budget term, "
-                 f"t = {times[window][0]:.3g} to {times[window][-1]:.3g} ({window.sum()} profiles)")
+    write_summary_csv(table, output.with_suffix(".csv"))
+    fig.suptitle(f"{run_name(run_dir)}: rms over z of each local budget term, "
+                 f"window t = {t_start:.3g} to {t_end:.3g} ({window.sum()} profiles)")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

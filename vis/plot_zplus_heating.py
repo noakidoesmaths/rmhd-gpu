@@ -1,4 +1,4 @@
-"""Compare the two measured heating channels of z+ with their closure estimates.
+"""The two measured heating channels of z+ against their closure estimates, over time.
 
 z+ = delta u_perp - delta B_perp/sqrt(4 pi rho) is the forced (or launched)
 wave. In the inhomogeneous RMHD sets it loses energy in two ways, so in a
@@ -13,6 +13,9 @@ steady state the forcing input is DCF + CCR (Squire et al., arXiv:2607.08036):
 
 z+_x = rms(z+_x) is the part of z+ along the background gradient. Every
 quantity comes from vis/run_quantities.py, which explains the estimates.
+Measured curves are solid and estimates dashed, DCF in the buoyancy colour and
+CCR in the dissipation colour. The shaded band is the averaging window: the
+last --tail-fraction of the run (0.4 by default), or [--tmin, --tmax].
 
 The console summary gives the window means, their ratio (measured/estimate, a
 fitted prefactor rather than a pass/fail test), each channel's share of the
@@ -24,20 +27,17 @@ dissipation well below the outer scale. The script warns when z- is forced
 too, or when more than 10% of D+ is in the forced shell or below (from
 spectra.csv and resolved_config.toml, when both exist).
 
-The window is the last --tail-fraction of the run's time span (0.4 by
-default), or starts at --tmin; every saved time is plotted.
+Reads scalar_diagnostics.csv and input_copy.input (and, for the check,
+spectra.csv and resolved_config.toml).
 
-Examples (also usable as main([...]) in Spyder):
     python vis/plot_zplus_heating.py RUN_DIRECTORY
     python vis/plot_zplus_heating.py RUN_DIRECTORY --tmin 100 --show
 """
 
-from __future__ import annotations
-
 import argparse
 import csv
-from pathlib import Path
 import sys
+from pathlib import Path
 
 try:
     import tomllib
@@ -49,44 +49,11 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import finalize_figure, import_pyplot
+from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import load_run, time_window
-
 
 # Above this share of D+ in the forced shell or below, D+ is not mostly cascade.
 FORCED_SHELL_WARNING = 0.1
-
-# Each panel: (title, measured attribute, estimate attribute, measured label, estimate label).
-CHANNELS = {
-    "DCF": ("q_dcf", "q_dcf_predicted", r"Measured $q_{\rm dcf}$",
-            r"Eq. (69): $-gF_\rho\,\ell_\perp (z^+_x)^2/(2z^+_{\rm rms})$"),
-    "CCR": ("q_ccr", "q_ccr_predicted", r"Measured $D^+$",
-            r"Eq. (75): $|gF_\rho|\,\ell_\perp z^+_x/4$"),
-}
-
-
-def window_means(run, window):
-    """{channel: (mean measured, mean estimate)} over the window rows where both are finite."""
-    means = {}
-    for name, (measured_key, predicted_key, _, _) in CHANNELS.items():
-        measured, predicted = getattr(run, measured_key), getattr(run, predicted_key)
-        usable = window & np.isfinite(measured) & np.isfinite(predicted)
-        means[name] = (float(measured[usable].mean()), float(predicted[usable].mean())) if usable.any() \
-            else (np.nan, np.nan)
-    return means
-
-
-def ratio(measured, predicted):
-    """Measured over estimate, or NaN when the estimate is zero or missing."""
-    return measured / predicted if np.isfinite(predicted) and predicted != 0.0 else np.nan
-
-
-def loss_shares(means):
-    """Each channel's share of the measured z+ loss, DCF + D+, or None if that is not positive."""
-    total = sum(measured for measured, _ in means.values())
-    if not (np.isfinite(total) and total > 0.0):
-        return None
-    return {name: measured / total for name, (measured, _) in means.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -183,85 +150,86 @@ def check_ccr_reading(run_dir, config, t_start, t_end):
 
 
 # ---------------------------------------------------------------------------
-# Output
+# The plot
 # ---------------------------------------------------------------------------
 
-def print_summary(label, run, window, means):
-    """Window means, the split of the measured z+ loss, and CCR with the measured z-."""
-    print(f"{label}: window t = {run.times[window][0]:g} to {run.times[window][-1]:g}")
-    for name, (measured, predicted) in means.items():
-        print(f"  {name}  measured {measured:.4g}  estimate {predicted:.4g}  ratio {ratio(measured, predicted):.3g}")
-    shares = loss_shares(means)
-    if shares is not None:
-        print("  share of the measured z+ loss: "
-              + ", ".join(f"{name} {100 * share:.0f}%" for name, share in shares.items()))
-    from_z_minus = run.q_ccr_from_z_minus[window]
-    if np.isfinite(from_z_minus).any():
-        print(f"  CCR with the measured z- instead, W+ z-_rms / l_perp: {np.nanmean(from_z_minus):.4g}")
-
-
-def plot_heating(run, window, means, output_path, *, label="", show=False):
-    """DCF and CCR side by side, measured (black) and estimate (red dashed), each on its own y axis."""
-    plt = import_pyplot(show=show)
-    fig, axes = plt.subplots(1, 2, figsize=(12.0, 4.8), constrained_layout=True)
-    for ax, (name, (measured_key, predicted_key, measured_label, predicted_label)) in zip(axes, CHANNELS.items()):
-        ax.plot(run.times, getattr(run, measured_key), color="black", lw=1.8, label=measured_label)
-        ax.plot(run.times, getattr(run, predicted_key), color="tab:red", ls="--", lw=1.6, label=predicted_label)
-        ax.axvline(run.times[window][0], color="0.4", lw=1, ls=":")
-        ax.axhline(0.0, color="0.5", lw=1, alpha=0.6)
-        measured, predicted = means[name]
-        title = f"{name} heating of $z^+$"
-        if np.isfinite(ratio(measured, predicted)):
-            title += f"\nwindow means {measured:.3g} and {predicted:.3g}, ratio {ratio(measured, predicted):.3g}"
-        ax.set(xlabel="Time", ylabel="Heating rate", title=title)
-        ax.grid(alpha=0.3)
-        ax.legend(fontsize=8)
-
-    t = run.times[window]
-    title = (f"{label} | " if label else "") + rf"window $t$ = {t[0]:g} to {t[-1]:g}"
-    shares = loss_shares(means)
-    if shares is not None:
-        title += "\nShare of the measured $z^+$ loss: " + ", ".join(
-            f"{name} {100 * share:.0f}%" for name, share in shares.items())
-    fig.suptitle(title, fontsize=11)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    finalize_figure(fig, output_path=output_path, show=show, plt=plt)
-
-
-def build_parser():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("path", type=Path, help="Run directory, or the scalar_diagnostics.csv inside it.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
     parser.add_argument("--tmin", type=float, help="Start of the averaging window; all times are plotted.")
+    parser.add_argument("--tmax", type=float, help="End of the averaging window; default: end of the run.")
     parser.add_argument("--tail-fraction", type=float, default=0.4,
-                        help="Fraction of the time span to average when --tmin is not given; default 0.4.")
-    parser.add_argument("--output", type=Path, help="Image path; default zplus_heating.png in the run directory.")
+                        help="Without --tmin, average this final fraction of the run; default 0.4.")
+    parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/zplus_heating.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
-    return parser
-
-
-def main(argv=None) -> Path:
-    parser = build_parser()
     args = parser.parse_args(argv)
-    run_dir = args.path.expanduser().resolve()
-    if not run_dir.is_dir():
-        run_dir = run_dir.parent  # A path to scalar_diagnostics.csv.
+
+    run_dir = args.run_dir.expanduser().resolve()
+    if run_dir.is_file():  # the CSV was given
+        run_dir = run_dir.parent
+    output = args.output or run_dir / "zplus_heating.png"
     try:
         run = load_run(run_dir, fields=())
-        window = time_window(run.times, tmin=args.tmin, tail_fraction=args.tail_fraction)
+        window = time_window(run.times, tmin=args.tmin, tmax=args.tmax, tail_fraction=args.tail_fraction)
     except ValueError as error:
         parser.error(str(error))
     missing = [name for name in ("w_plus", "k_perp_plus", "w_plus_align") if name not in run.columns]
     if missing:
         parser.error(f"Scalar diagnostics are missing {missing}, so there are no estimates.")
+    t_start, t_end = run.times[window][0], run.times[window][-1]
 
-    means = window_means(run, window)
-    label = f"{run_dir.parent.name}/{run_dir.name}"
-    print_summary(label, run, window, means)
-    check_ccr_reading(run_dir, read_resolved_config(run_dir), run.times[window][0], run.times[window][-1])
-    output_path = (run_dir / "zplus_heating.png" if args.output is None
-                   else args.output.expanduser().resolve())
-    plot_heating(run, window, means, output_path, label=label, show=args.show)
-    return output_path
+    # name: (measured, estimate, colour, measured label, estimate label)
+    channels = {
+        "DCF": (run.q_dcf, run.q_dcf_predicted, COLORS["buoyancy"], r"measured $q_{\rm dcf}$",
+                r"Eq. (69): $-gF_\rho\,\ell_\perp (z^+_x)^2/(2z^+_{\rm rms})$"),
+        "CCR": (run.q_ccr, run.q_ccr_predicted, COLORS["dissipation"], r"measured $D^+$",
+                r"Eq. (75): $|gF_\rho|\,\ell_\perp z^+_x/4$"),
+    }
+
+    # Window means over the rows where both curves are finite, their ratio, and
+    # each channel's share of the measured z+ loss DCF + D+.
+    means, ratios = {}, {}
+    for name, (measured, predicted, *_) in channels.items():
+        usable = window & np.isfinite(measured) & np.isfinite(predicted)
+        means[name] = (float(measured[usable].mean()), float(predicted[usable].mean())) if usable.any() \
+            else (np.nan, np.nan)
+        mean_measured, mean_predicted = means[name]
+        ratios[name] = mean_measured / mean_predicted \
+            if np.isfinite(mean_predicted) and mean_predicted != 0.0 else np.nan
+    total_loss = sum(measured for measured, _ in means.values())
+    shares = ({name: measured / total_loss for name, (measured, _) in means.items()}
+              if np.isfinite(total_loss) and total_loss > 0.0 else None)
+    shares_text = None if shares is None else ", ".join(f"{name} {100 * share:.0f}%" for name, share in shares.items())
+
+    print(f"{run_name(run_dir)}: window t = {t_start:g} to {t_end:g}")
+    for name, (measured, predicted) in means.items():
+        print(f"  {name}  measured {measured:.4g}  estimate {predicted:.4g}  ratio {ratios[name]:.3g}")
+    if shares is not None:
+        print(f"  share of the measured z+ loss: {shares_text}")
+    from_z_minus = run.q_ccr_from_z_minus[window]
+    if np.isfinite(from_z_minus).any():
+        print(f"  CCR with the measured z- instead, W+ z-_rms / l_perp: {np.nanmean(from_z_minus):.4g}")
+    check_ccr_reading(run_dir, read_resolved_config(run_dir), t_start, t_end)
+
+    plt = import_pyplot(show=args.show)
+    fig, axes = plt.subplots(1, 2, figsize=(12.0, 4.8))
+    for ax, (name, (measured, predicted, color, measured_label, predicted_label)) in zip(axes, channels.items()):
+        ax.plot(run.times, measured, color=color, label=measured_label)
+        ax.plot(run.times, predicted, color=color, ls="--", label=predicted_label)
+        ax.axvspan(t_start, t_end, color="0.92", zorder=0)
+        ax.axhline(0.0, color="0.5", lw=0.8)
+        title = f"{name} heating of $z^+$"
+        if np.isfinite(ratios[name]):
+            title += f": measured/estimate = {ratios[name]:.3g}"
+        ax.set(xlabel="time", ylabel="heating rate", title=title)
+        ax.legend()
+
+    suptitle = f"{run_name(run_dir)}: heating of $z^+$, window t = {t_start:.4g} to {t_end:.4g}"
+    if shares is not None:
+        suptitle += f"\nshare of the measured $z^+$ loss: {shares_text}"
+    fig.suptitle(suptitle)
+    finalize_figure(fig, output_path=output, show=args.show, plt=plt)
+    return output
 
 
 if __name__ == "__main__":

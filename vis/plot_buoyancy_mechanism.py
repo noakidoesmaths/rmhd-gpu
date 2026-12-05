@@ -20,7 +20,10 @@ background potential energy.
 
 Four panels: the sketch with the measured fluxes; where the forcing power goes
 (window means of the saved budget terms); the two parts of the flux against
-time; and the powers against time.
+time; and the powers against time. z+ is red and z- cyan throughout. The
+window is the last 40% of the run, or [--tmin, --tmax] (shaded in the time panels).
+
+Reads scalar_diagnostics.csv and input_copy.input.
 
     python vis/plot_buoyancy_mechanism.py RUN_DIRECTORY
     python vis/plot_buoyancy_mechanism.py RUN_DIRECTORY --tmin 240 --show
@@ -35,14 +38,15 @@ import numpy as np
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vis._matplotlib import finalize_figure, import_pyplot
-from vis.run_quantities import column, load_parameters, read_columns, safe_divide, time_window
+from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import column, elsasser_rms, load_parameters, read_columns, safe_divide, time_window
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
     parser.add_argument("--tmin", type=float, help="Start of the averaging window; default: last 40%% of the run.")
+    parser.add_argument("--tmax", type=float, help="End of the averaging window; default: end of the run.")
     parser.add_argument("--smooth", type=float, default=5.0, help="Running-mean width (time units) for the time panels.")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/buoyancy_mechanism.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
@@ -57,14 +61,14 @@ def main(argv=None):
     if p.g == 0.0:
         raise SystemExit(f"{run_dir.name} has g = 0: there is no buoyancy mechanism to draw.")
     t = c["time"]
-    win = time_window(t, tmin=args.tmin)
+    win = time_window(t, tmin=args.tmin, tmax=args.tmax)
 
     # Flux of density across the gradient, split into the part each wave carries.
     V_plus = -c["q_dcf"] / p.g          # <drho z+_x>/2
     V_minus = -c["q_ccr_source"] / p.g  # <drho z-_x>/2
-    z_plus = 2.0 * np.sqrt(c["w_plus"])   # the solver saves W = <|z|^2>/4
-    z_minus = 2.0 * np.sqrt(c["w_minus"])
-    l_perp = 1.0 / c["k_perp_plus"]
+    z_plus = elsasser_rms(c["w_plus"])
+    z_minus = elsasser_rms(c["w_minus"])
+    l_perp = safe_divide(1.0, c["k_perp_plus"])
     N = np.sqrt(p.N_sq) if p.N_sq > 0 else np.nan
     # rms(u_x) ~ u_perp_rms * rms(z+_x)/rms(|z+|), since u is mostly z+/2 here.
     corr = safe_divide(c["V_rho_x"], c["drho_rms"] * c["u_perp_rms"] * c["w_plus_align"])
@@ -81,8 +85,7 @@ def main(argv=None):
     t0, t1 = t[win][0], t[win][-1]
 
     plt = import_pyplot(show=args.show)
-    fig, axes = plt.subplots(2, 2, figsize=(16, 11), constrained_layout=True,
-                             gridspec_kw={"height_ratios": [1.25, 1.0]})
+    fig, axes = plt.subplots(2, 2, figsize=(16, 11), gridspec_kw={"height_ratios": [1.25, 1.0]})
     ax_sketch, ax_flow, ax_flux, ax_power = axes.ravel()
 
     # ---- Panel 1: the sketch. Up is -x, so gravity (+x) points down the page.
@@ -93,34 +96,35 @@ def main(argv=None):
     # Field line along z with the z+ wave on it, z- going the other way.
     zz = np.linspace(0.8, 7.6, 300)
     ax_sketch.plot(zz, 5.0 + 0.35 * np.sin(2.2 * zz), color="k", lw=1.5)
-    ax_sketch.annotate("", xy=(2.2, 6.6), xytext=(0.6, 6.6), arrowprops=dict(arrowstyle="-|>", lw=2, color="k"))
-    ax_sketch.text(0.6, 6.8, r"$\mathbf{B}_0$ ($z$)", va="bottom")
+    ax_sketch.annotate("", xy=(2.2, 6.0), xytext=(0.6, 6.0), arrowprops=dict(arrowstyle="-|>", lw=2, color="k"))
+    ax_sketch.text(0.6, 6.15, r"$\mathbf{B}_0$ ($z$)", va="bottom")
     ax_sketch.annotate("", xy=(7.6, 5.8), xytext=(4.6, 5.8),
-                       arrowprops=dict(arrowstyle="-|>", lw=4, color="tab:red"))
-    ax_sketch.text(4.6, 6.05, rf"$z^+$ (forced), rms {m['z_plus']:.2f}", color="tab:red", va="bottom")
+                       arrowprops=dict(arrowstyle="-|>", lw=4, color=COLORS["z_plus"]))
+    ax_sketch.text(4.6, 6.05, rf"$z^+$ (forced), rms {m['z_plus']:.2f}", color=COLORS["z_plus"], va="bottom")
     ax_sketch.annotate("", xy=(4.6, 4.2), xytext=(6.4, 4.2),
-                       arrowprops=dict(arrowstyle="-|>", lw=1.2, color="tab:cyan"))
+                       arrowprops=dict(arrowstyle="-|>", lw=1.2, color=COLORS["z_minus"]))
     ax_sketch.text(4.4, 3.95, rf"$z^-$ rms {m['z_minus']:.3f}  ($z^-/z^+ = {m['z_minus'] / m['z_plus']:.3f}$)",
-                   color="tab:cyan", va="top", bbox=dict(fc="white", ec="none", alpha=0.85))
+                   color=COLORS["z_minus"], va="top", bbox=dict(fc="white", ec="none", alpha=0.85))
     # Density fluxes: arrow up = V < 0 (dense plasma lifted). Width ~ magnitude.
     scale = 6.0 / max(abs(m["V_plus"]), abs(m["V_minus"]))
-    for x0, value, color, name in ((8.3, m["V_plus"], "tab:red", "+"), (9.3, m["V_minus"], "tab:cyan", "-")):
+    for x0, value, color, name in ((8.3, m["V_plus"], COLORS["z_plus"], "+"), (9.3, m["V_minus"], COLORS["z_minus"], "-")):
         up = value < 0
         y_tail, y_head = (2.0, 8.5) if up else (8.5, 2.0)
         ax_sketch.annotate("", xy=(x0, y_head), xytext=(x0, y_tail),
                            arrowprops=dict(arrowstyle="simple", color=color, alpha=0.85,
                                            mutation_scale=max(8.0, abs(value) * scale * 6)))
         ax_sketch.text(x0, 9.0 if up else 1.5, rf"$\frac{{1}}{{2}}\langle\delta\rho\, z^{name}_x\rangle$" + "\n"
-                       + f"{value:+.2e}", ha="center", va="bottom" if up else "top", color=color, fontsize=9)
-    ax_sketch.annotate("", xy=(0.6, 1.6), xytext=(0.6, 3.6), arrowprops=dict(arrowstyle="-|>", lw=3, color="tab:green"))
-    ax_sketch.text(0.85, 2.6, rf"$\mathbf{{g}}$ along $+x$, $g = {p.g:g}$", color="tab:green", va="center",
+                       + f"{value:+.2e}", ha="center", va="bottom" if up else "top", color=color)
+    ax_sketch.annotate("", xy=(0.6, 1.6), xytext=(0.6, 3.6), arrowprops=dict(arrowstyle="-|>", lw=3, color="black"))
+    ax_sketch.text(0.85, 2.6, rf"$\mathbf{{g}}$ along $+x$, $g = {p.g:g}$", va="center",
                    bbox=dict(fc="white", ec="none", alpha=0.85))
     ax_sketch.text(
         0.3, 8.3,
         rf"$V_{{\rho,x}} = \langle\delta\rho\,u_x\rangle = {m['V']:+.2e}$ (up: dense plasma lifted)" + "\n"
         + rf"corr$(\delta\rho, u_x) \approx {m['corr']:+.3f}$" + "\n"
         + rf"$N\,l_\perp/z^- = {m['N_l_over_zm']:.1f}$  (> 1: $\delta\rho$ oscillates before $z^-$ shears $z^+$)",
-        va="top", fontsize=9, bbox=dict(fc="white", ec="0.7", alpha=0.9))
+        va="top", bbox=dict(fc="white", ec="0.7", alpha=0.9))
+    ax_sketch.grid(False)
     ax_sketch.set(xlim=(0, 10), ylim=(0, 10), xticks=[], yticks=[],
                   title=rf"Geometry and measured fluxes, mean over $t$ = {t0:.0f}-{t1:.0f}")
 
@@ -131,7 +135,7 @@ def main(argv=None):
               "dcf": "buoyancy work\n(lift dense plasma)", "background": "background\npotential energy",
               "W-": r"$W^-$ (only source)", "out-": r"$z^-$ dissipation" + "\n+ projection"}
     for key, (x, y) in boxes.items():
-        ax_flow.text(x, y, labels[key], ha="center", va="center", fontsize=10,
+        ax_flow.text(x, y, labels[key], ha="center", va="center",
                      bbox=dict(boxstyle="round", fc="0.95", ec="0.4"))
     flows = [("forcing", "W+", m["forcing"]), ("W+", "diss+", m["diss_plus"]), ("W+", "dcf", m["q_dcf"]),
              ("dcf", "background", m["to_background"]), ("dcf", "W-", m["to_zminus"]),
@@ -140,16 +144,24 @@ def main(argv=None):
     for start, end, rate in flows:
         (x0, y0), (x1, y1) = boxes[start], boxes[end]
         ax_flow.annotate("", xy=(x1, y1), xytext=(x0, y0),
-                         arrowprops=dict(arrowstyle="-|>", lw=max(0.8, rate * width), color="tab:purple",
+                         arrowprops=dict(arrowstyle="-|>", lw=max(0.8, rate * width), color="0.45",
                                          alpha=0.6, shrinkA=32, shrinkB=32))
-        ax_flow.text((x0 + x1) / 2, (y0 + y1) / 2, f"{rate:.2e}\n({rate / m['forcing']:.0%} of forcing)",
-                     ha="center", va="center", fontsize=8.5, bbox=dict(fc="white", ec="none", alpha=0.9))
+        # Label above a horizontal arrow, left of a vertical one, on top of a slanted one.
+        text = f"{rate:.2e}\n({rate / m['forcing']:.0%} of forcing)"
+        if y0 == y1:
+            ax_flow.text((x0 + x1) / 2, y0 + 0.4, text, ha="center", va="bottom")
+        elif x0 == x1:
+            ax_flow.text(x0 - 0.3, (y0 + y1) / 2, text, ha="right", va="center")
+        else:
+            ax_flow.text((x0 + x1) / 2, (y0 + y1) / 2, text, ha="center", va="center",
+                         bbox=dict(fc="white", ec="none", alpha=0.9))
     ax_flow.text(0.2, 0.3,
                  "Separate loop, paid by the background\nentropy gradient, not by the forcing:\n"
                  rf"drive into $W_s$ {m['drive_s']:.2e}" + "\n"
                  rf"$\to$ dissipation {m['diss_s']:.2e}" + "\n"
                  rf"$\to$ projection {m['proj_s']:.2e}",
-                 fontsize=8.5, va="bottom", color="tab:blue")
+                 va="bottom", color=COLORS["w_s"])
+    ax_flow.grid(False)
     ax_flow.set(xlim=(0, 10), ylim=(0, 10), xticks=[], yticks=[],
                 title=rf"Energy flow, mean over $t$ = {t0:.0f}-{t1:.0f}")
 
@@ -158,19 +170,19 @@ def main(argv=None):
     kernel = np.ones(n_smooth) / n_smooth
     ts = np.convolve(t, kernel, mode="valid")
     for values, color, label in (
-            (-c["V_rho_x"], "k", r"$-V_{\rho,x}$ total (up)"),
-            (-V_plus, "tab:red", r"$-\frac{1}{2}\langle\delta\rho\,z^+_x\rangle$ (up)"),
-            (V_minus, "tab:cyan", r"$+\frac{1}{2}\langle\delta\rho\,z^-_x\rangle$ (down)")):
+            (-c["V_rho_x"], COLORS["total"], r"$-V_{\rho,x}$ total (up)"),
+            (-V_plus, COLORS["z_plus"], r"$-\frac{1}{2}\langle\delta\rho\,z^+_x\rangle$ (up)"),
+            (V_minus, COLORS["z_minus"], r"$+\frac{1}{2}\langle\delta\rho\,z^-_x\rangle$ (down)")):
         ax_flux.plot(ts, np.convolve(values, kernel, mode="valid"), color=color, label=label)
     ax_flux.set_yscale("symlog", linthresh=1e-4)  # symlog: the early flux changes sign
     ax_flux.set(xlabel="time", ylabel="density flux",
                 title=rf"Density flux across $\nabla\rho_0$ (running mean over {args.smooth:g}; symlog)")
     ax_flux.legend()
     for values, color, label in (
-            (c["w_plus_rhs_forcing"], "k", "forcing power"),
-            (-c["w_plus_rhs_dissipation"], "tab:red", r"$z^+$ dissipation"),
-            (c["q_dcf"], "tab:purple", r"buoyancy drain of $z^+$ ($q_{\rm dcf}$)"),
-            (-c["q_ccr_source"], "tab:cyan", r"buoyancy source of $z^-$")):
+            (c["w_plus_rhs_forcing"], COLORS["forcing"], "forcing power"),
+            (-c["w_plus_rhs_dissipation"], COLORS["dissipation"], r"$z^+$ dissipation"),
+            (c["q_dcf"], COLORS["buoyancy"], r"buoyancy drain of $z^+$ ($q_{\rm dcf}$)"),
+            (-c["q_ccr_source"], COLORS["z_minus"], r"buoyancy source of $z^-$")):
         ax_power.plot(ts, np.convolve(values, kernel, mode="valid"), color=color, label=label)
     ax_power.set_yscale("symlog", linthresh=1e-5)
     ax_power.set(xlabel="time", ylabel="power", title="Powers against time (symlog)")
@@ -178,7 +190,7 @@ def main(argv=None):
     for ax in (ax_flux, ax_power):
         ax.axvspan(t0, t1, color="0.9", zorder=0)
 
-    fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: buoyancy mechanism", fontsize=14)
+    fig.suptitle(f"{run_name(run_dir)}: buoyancy mechanism")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

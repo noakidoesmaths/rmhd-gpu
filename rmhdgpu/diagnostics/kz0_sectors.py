@@ -35,9 +35,8 @@ only the compressive fields have `kperp0` energy.
 
 `vis/plot_kpar0_energy.py` plots the three-sector columns against time,
 `vis/plot_kpar0_maps.py` shows the same drho energy mode by mode in (kx, ky),
-`vis/plot_kx0_energy.py` plots the `kx0` / `kxn0` columns,
-`vis/plot_ky0_energy.py` plots the `ky0` / `kyn0` columns, and
-`vis/plot_kperp0_energy.py` plots the `kperp0` / `kperpn0` columns.
+and `vis/plot_k0_energy.py --axis kx|ky|kperp` plots the `kx0` / `kxn0`,
+`ky0` / `kyn0` and `kperp0` / `kperpn0` columns.
 """
 
 from __future__ import annotations

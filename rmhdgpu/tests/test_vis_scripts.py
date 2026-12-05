@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from vis.plot_chi_a import main as plot_chi_a_main
+from vis.plot_chi_rhs import main as plot_chi_rhs_main
 from vis.plot_fullfield import main as plot_fullfield_main
 from vis.plot_scalars import main as plot_scalars_main
 from vis.plot_spectra import main as plot_spectra_main
@@ -64,6 +65,24 @@ def test_plot_chi_a_smoke(tmp_path, extra_args) -> None:
 
     assert result == run_dir / "chi_a.png"
     assert result.exists()
+
+
+@pytest.mark.parametrize("w_minus", [0.01, 0.0])
+def test_plot_chi_rhs_smoke_with_ratio_panel(tmp_path, w_minus) -> None:
+    """The chi_RMS/chi_A panel draws, and an all-blank ratio (z- = 0) does not break its log axis."""
+    columns = {
+        "vA": 1.0, "w_plus": 0.04, "w_minus": w_minus,
+        "k_perp_plus": 2.0, "k_perp_minus": 2.0, "k_prl_plus": 1.0, "k_prl_minus": 1.0,
+        "rms_lin_z_plus": 1.0, "rms_lin_z_minus": 0.5 if w_minus else 0.0,
+        "chi_rhs_plus_kzn0": 0.2, "chi_rhs_minus_kzn0": 0.3, "chi_s_drive": 1.0,
+    }
+    with (tmp_path / "scalar_diagnostics.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["time", *columns])
+        writer.writeheader()
+        for time in np.linspace(0.0, 1.0, 5):
+            writer.writerow({"time": time, **columns})
+
+    assert plot_chi_rhs_main([str(tmp_path)]).is_file()
 
 
 def test_plot_scalars_log_requires_positive_columns(tmp_path) -> None:
@@ -130,3 +149,120 @@ def test_plot_fullfield_smoke(tmp_path) -> None:
 
     assert result
     assert (output_dir / "psi_z_0001.png").exists()
+
+
+def _write_long_spectra(path, k_column) -> None:
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["time", "step", "quantity", k_column, "value"])
+        writer.writeheader()
+        for time_value in (0.0, 0.1):
+            for k_value in (0.0, 1.0, 2.0, 3.0, 4.0):
+                value = 0.0 if k_value == 0.0 else k_value**-2.0
+                writer.writerow({"time": time_value, "step": 0, "quantity": "z_plus", k_column: k_value, "value": value})
+
+
+def test_scripts_take_the_run_directory_and_save_into_it(tmp_path) -> None:
+    from vis.plot_budget import main as plot_budget_main
+    from vis.plot_spectra_prl import main as plot_spectra_prl_main
+
+    with (tmp_path / "scalar_diagnostics.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["time", "step", "total_energy", "total_energy_rhs_acr_B", "total_energy_rhs_acr_g",
+                         "total_energy_rhs_dissipation", "total_energy_rhs_total"])
+        writer.writerow([0.0, 0, 1.0, 0.0, 0.0, 0.0, 0.0])
+        writer.writerow([0.1, 1, 0.99, 0.01, -0.01, -0.1, -0.1])
+    _write_long_spectra(tmp_path / "spectra.csv", "kperp")
+    _write_long_spectra(tmp_path / "spectra_prl.csv", "kprl")
+
+    assert plot_scalars_main([str(tmp_path)]) == tmp_path / "scalars.png"
+    assert plot_budget_main([str(tmp_path)]) == tmp_path / "total_energy_budget.png"
+    assert plot_budget_main([str(tmp_path), "--split-acr"]).is_file()
+    assert plot_spectra_main([str(tmp_path)]) == [tmp_path / "spectra_plots" / "z_plus.png"]
+    prl = plot_spectra_prl_main([str(tmp_path / "spectra_prl.csv"), "--alpha-prl", "2"])
+    assert prl == [tmp_path / "spectra_prl_plots" / "z_plus.png"]
+    assert all(path.is_file() for path in prl)
+
+
+def test_plot_spectra_prl_fit_recovers_the_slope() -> None:
+    from vis.plot_spectra_prl import fit_slope
+
+    k = np.arange(1.0, 9.0)
+    slope, stderr, k_fit, y_fit = fit_slope(k, 3.0 * k**-1.5)
+    assert slope == pytest.approx(-1.5)
+    assert stderr == pytest.approx(0.0, abs=1e-12)
+    np.testing.assert_allclose(y_fit, 3.0 * k_fit**-1.5)
+    assert fit_slope(k, 3.0 * k**-1.5, fit_range=(7.5, 8.0)) is None  # fewer than 3 points
+
+
+def test_plot_spectra_states_splits_alternating_amplitudes(tmp_path, capsys) -> None:
+    """Snapshots alternate between E = 10 k^-2 and E = k^-2; the t = 0 snapshot (E = 100 k^-2) is left out."""
+    from vis.plot_spectra_states import main as plot_spectra_states_main
+
+    k_values = (0.0, 1.0, 2.0, 3.0, 4.0)
+    with (tmp_path / "spectra.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["time", "step", "quantity", "kperp", "value"])
+        writer.writeheader()
+        for step in range(9):
+            amplitude = 100.0 if step == 0 else (10.0 if step % 2 else 1.0)
+            for quantity, scale in (("z_minus", amplitude), ("drho", 1.0 / amplitude)):
+                for k_value in k_values:
+                    value = 0.0 if k_value == 0.0 else scale * k_value**-2.0
+                    writer.writerow({"time": 0.5 * step, "step": step, "quantity": quantity,
+                                     "kperp": k_value, "value": value})
+
+    saved = plot_spectra_states_main([str(tmp_path), "--quantities", "z_minus", "drho",
+                                      "--state-quantity", "z_minus"])
+    assert saved == [tmp_path / "spectra_states_plots" / "z_minus.png",
+                     tmp_path / "spectra_states_plots" / "drho.png"]
+    assert all(path.is_file() for path in saved)
+
+    # Each state holds 4 snapshots. drho is classified by z_minus, so its large
+    # state is where drho itself is small.
+    shape = sum(k**-2.0 for k in k_values[1:])
+    lines = capsys.readouterr().out.splitlines()
+    z_minus_line = next(line for line in lines if line.startswith("z_minus:"))
+    drho_line = next(line for line in lines if line.startswith("drho:"))
+    assert f"large state 4 snapshots, mean E_tot = {10.0 * shape:.4g}" in z_minus_line
+    assert f"small state 4 snapshots, mean E_tot = {shape:.4g}" in z_minus_line
+    assert f"large state 4 snapshots, mean E_tot = {0.1 * shape:.4g}" in drho_line
+
+    with pytest.raises(SystemExit):  # a threshold above every snapshot leaves one state empty
+        plot_spectra_states_main([str(tmp_path), "--quantities", "z_minus", "--threshold", "1e3"])
+
+
+def _write_dissipation_run(run_dir, dissipation_toml) -> None:
+    """Four snapshots of one field with E = 1 in each k shell, and total dissipation 1."""
+    (run_dir / "resolved_config.toml").write_text(dissipation_toml, encoding="utf-8")
+    with (run_dir / "scalar_diagnostics.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["time", "total_energy", "total_energy_rhs_dissipation", "auto_dissipation_nu_perp"])
+        for time in range(4):
+            writer.writerow([float(time), 4.0, -1.0, 1.0e-3])
+    for name, k_column, k_values in (("spectra.csv", "kperp", (0.5, 1.5, 2.5, 3.5)),
+                                     ("spectra_prl.csv", "kprl", (0.0, 1.0, 2.0, 3.0))):
+        with (run_dir / name).open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["time", "step", "quantity", k_column, "value"])
+            for time in range(4):
+                for quantity in ("du_par", "z_plus"):  # z_plus must be left out of the total
+                    for k_value in k_values:
+                        writer.writerow([float(time), time, quantity, k_value, 1.0])
+
+
+def test_plot_dissipation_split_takes_k_par_part_from_spectra_prl(tmp_path, capsys) -> None:
+    from vis.plot_dissipation_split import main as plot_dissipation_split_main
+
+    # eps_par = 2 nu_par sum k_par^2 E(k_par) = 2 * 0.01 * (0 + 1 + 4 + 9) = 0.28 of eps = 1.
+    _write_dissipation_run(tmp_path, '[dissipation]\nmode = "auto"\nn_perp = 3\nn_par = 1\nnu_par = 0.01\n')
+    output = plot_dissipation_split_main([str(tmp_path), "--nu-par", "0.02", "--tmin", "0"])
+    assert output == tmp_path / "dissipation_split.png" and output.is_file()
+    out = capsys.readouterr().out
+    assert "eps = 1, eps_perp = 0.72, eps_par = 0.28 (28% of eps)" in out
+    assert "Estimate with nu_par = 0.02: eps_par = 0.56" in out
+
+    # Manual mode with different coefficients per field cannot be split.
+    fields = "".join(f'[dissipation.{name}]\nnu_perp = 1e-3\nnu_par = {nu}\nn_perp = 3\nn_par = 1\n'
+                     for name, nu in (("psi", 0.01), ("omega", 0.02)))
+    _write_dissipation_run(tmp_path, '[dissipation]\nmode = "manual"\n' + fields)
+    with pytest.raises(SystemExit, match="different dissipation coefficients"):
+        plot_dissipation_split_main([str(tmp_path)])

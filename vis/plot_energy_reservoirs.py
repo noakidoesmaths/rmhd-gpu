@@ -11,8 +11,8 @@
 The left panel shows each reservoir on a log scale and the right panel its
 share of the total. Reads the `w_plus`, `w_minus`, `w_par_u`, `w_par_b`, `w_p`
 and `w_s` columns of `scalar_diagnostics.csv` (see
-`rmhdgpu/diagnostics/compressive_channels.py`). The term-by-term budget of any
-one reservoir is `vis/plot_budget.py CSV --quantity w_par_u`, and the
+`rmhdgpu/diagnostics/compressive_channels.py`). The term-by-term budget of
+each reservoir against time is `vis/plot_energy_budgets.py`, and the
 time-averaged contribution of each term is `vis/plot_energy_terms.py`.
 
     python vis/plot_energy_reservoirs.py RUN_DIRECTORY
@@ -28,11 +28,8 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import finalize_figure, import_pyplot
-from vis.run_quantities import RESERVOIR_COLORS as COLORS
-from vis.run_quantities import RESERVOIR_LABELS as LABELS
+from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import RESERVOIRS, read_columns, safe_divide
-
 
 
 def main(argv=None):
@@ -56,12 +53,12 @@ def main(argv=None):
     total = sum(columns[name] for name in RESERVOIRS)
 
     plt = import_pyplot(show=args.show)
-    fig, (ax_energy, ax_share) = plt.subplots(1, 2, figsize=(13, 5), constrained_layout=True)
+    fig, (ax_energy, ax_share) = plt.subplots(1, 2, figsize=(13, 5))
 
     # Left: every reservoir, plus total_energy as a check that they add up.
     for name in RESERVOIRS:
         ax_energy.semilogy(time, np.maximum(columns[name], 1e-300), color=COLORS[name], label=LABELS[name])
-    ax_energy.semilogy(time, total, color="k", lw=2, label="sum")
+    ax_energy.semilogy(time, total, color=COLORS["total"], lw=2, label="sum")
     if "total_energy" in columns:
         ax_energy.semilogy(time, columns["total_energy"], color="0.6", ls="--", label="total_energy")
     positive = total[total > 0]
@@ -76,7 +73,7 @@ def main(argv=None):
     ax_share.set(xlabel="time", ylabel="fraction of total energy", ylim=(0, 1), title="Share of the total")
     ax_share.legend(loc="lower left")
 
-    fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: energy reservoirs")
+    fig.suptitle(f"{run_name(run_dir)}: energy reservoirs")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

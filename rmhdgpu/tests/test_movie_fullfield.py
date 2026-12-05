@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from vis import movie_fullfield as mf
+from vis.plot_fullfield import read_slices
 
 h5py = pytest.importorskip("h5py")
 
@@ -55,13 +56,7 @@ def test_script_writes_gif_with_global_color_scale(tmp_path):
             time=time,
             step=step,
         )
-    frames, *_ = mf._load_frames(
-        sorted(tmp_path.glob("fullfield_*.h5")),
-        field="psi",
-        slice_dir="z",
-        slice_index_arg=None,
-        slice_coord_arg=None,
-    )
+    frames, _, _ = read_slices(sorted(tmp_path.glob("fullfield_*.h5")), "psi", "z")
     assert len(frames) == 2
 
     output = tmp_path / "movie.gif"
@@ -100,3 +95,14 @@ def test_mp4_written_when_ffmpeg_available(tmp_path):
     result = mf.main([str(tmp_path), "--output", str(output), "--dpi", "40"])
     assert result == output.resolve()
     assert output.exists() and output.stat().st_size > 0
+
+
+def test_run_directory_finds_fullfields_and_saves_into_the_run(tmp_path, monkeypatch):
+    from vis.plot_fullfield import main as plot_fullfield_main
+
+    (tmp_path / "fullfields").mkdir()
+    _write_two_snapshots(tmp_path / "fullfields")
+    monkeypatch.setattr(mf, "_find_ffmpeg", lambda: None)
+    assert mf.main([str(tmp_path), "--dpi", "40"]) == tmp_path / "movie_fullfield_psi_z.gif"
+    saved = plot_fullfield_main([str(tmp_path), "--slice-dir", "x", "--indices", "2"])
+    assert saved == [tmp_path / "fullfield_psi_x" / "psi_x_0002.png"]

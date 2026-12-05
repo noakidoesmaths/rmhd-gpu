@@ -13,14 +13,19 @@ energy at some z and removes it at others has both, with the net between
 them; the transport term always has gain = -loss and zero net. For T(z, t)
 itself as a space-time map, use vis/plot_z_profiles.py.
 
+One figure per energy, saved like plot_spectra.py's: by default
+RUN_DIRECTORY/local_budget_signs/<energy>.png, each with its gain/loss/net
+numbers in a CSV of the same name. The title gives N^2 = g K_rho0 -
+g^2/(vA^2 (1+chi)) from input_copy.input (positive is stable), when the run
+has one. The default energies are w_plus, w_minus,
+w_par_u, w_par_b and w_s; w_p is left out because its budget is w_par_b's / chi
+(`--energy w_p` or `--energy all` adds it). Reads `z_profiles.csv`. Runs made
+before 2026-11-21 have no slow-mode term profiles; for those only w_plus and
+w_minus work, with the transport term taken from W±(z) and the vA column of
+`scalar_diagnostics.csv` (or `--vA`).
+
     python vis/plot_local_budget_signs.py RUN_DIRECTORY
     python vis/plot_local_budget_signs.py RUN_DIRECTORY --energy w_plus w_par_u --tmin 100 --tmax 150
-
-One figure per energy, local_budget_<energy>.png. By default w_plus, w_minus,
-w_par_u, w_par_b and w_s; w_p is left out because its budget is w_par_b's / chi
-(`--energy w_p` or `--energy all` adds it). Runs made
-before 2026-11-21 have no slow-mode term profiles; for those only
-w_plus and w_minus work, with the transport term taken from W±(z).
 """
 
 import argparse
@@ -35,13 +40,12 @@ import numpy as np
 from matplotlib.lines import Line2D
 
 from rmhdgpu.diagnostics.z_profiles import Z_PROFILE_LOCAL_BUDGETS
-from vis._matplotlib import finalize_figure, import_pyplot
-from vis.run_quantities import RESERVOIR_LABELS, TERM_LABELS
+from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import load_parameters
 
 GAIN, LOSS, NET = "#ab302a", "#21668f", "#171d25"
 # w_p is left out by default: its local budget is exactly w_par_b's divided by chi.
 DEFAULT_ENERGIES = ("w_plus", "w_minus", "w_par_u", "w_par_b", "w_s")
-LABELS = {**TERM_LABELS, "transport": r"transport $\mp v_A\partial_z W$"}
 
 
 def main(argv=None):
@@ -55,14 +59,21 @@ def main(argv=None):
     parser.add_argument("--tmax", type=float, default=np.inf, help="End of the time window.")
     parser.add_argument("--vA", type=float, default=None,
                         help="Alfven speed (older runs only); default: the vA column of scalar_diagnostics.csv.")
-    parser.add_argument("--output", type=Path,
-                        help="Image path for a single energy; default: RUN_DIRECTORY/local_budget_<energy>.png.")
+    parser.add_argument("--output-dir", type=Path,
+                        help="Folder for the figures and CSVs; default: RUN_DIRECTORY/local_budget_signs.")
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
     run_dir = args.run_dir.expanduser().resolve()
     if run_dir.is_file():  # the CSV was given
         run_dir = run_dir.parent
+    output_dir = (args.output_dir or run_dir / "local_budget_signs").expanduser().resolve()
+
+    # N^2 for the titles; runs without the inhomogeneous [physics] block just leave it out.
+    try:
+        n_sq_text = f";  $N^2$ = {load_parameters(run_dir).N_sq:.4g}"
+    except ValueError:
+        n_sq_text = ""
 
     # Read the profiles in the window into arrays of shape (time, z).
     csv_path = run_dir / "z_profiles.csv"
@@ -106,32 +117,32 @@ def main(argv=None):
             print(f"Skipping {energy}: {csv_path} has no local-budget profiles for it (rerun to get them).")
             continue
 
-        fig, axes = plt.subplots(len(terms), 1, squeeze=False, sharex=True, figsize=(8, 2.2 * len(terms) + 1.3),
-                                 constrained_layout=True)
+        fig, axes = plt.subplots(len(terms), 1, squeeze=False, sharex=True, figsize=(8, 2.2 * len(terms) + 1.5))
         table = []
-        for (ax_line,), (term, rate) in zip(axes, terms.items()):
+        for (ax, ), (term, rate) in zip(axes, terms.items()):
             gain = np.maximum(rate, 0.0).mean(axis=1)
             loss = np.minimum(rate, 0.0).mean(axis=1)
             net = rate.mean(axis=1)
-            ax_line.fill_between(times, 0, gain, color=GAIN, alpha=0.2)
-            ax_line.fill_between(times, 0, loss, color=LOSS, alpha=0.2)
+            ax.fill_between(times, 0, gain, color=GAIN, alpha=0.2)
+            ax.fill_between(times, 0, loss, color=LOSS, alpha=0.2)
             for values, color, style in ((gain, GAIN, "-"), (loss, LOSS, "-"), (net, NET, "--")):
-                ax_line.plot(times, values, color=color, ls=style, lw=1.4)
-            ax_line.axhline(0.0, lw=0.6, color="0.5", zorder=0)
-            ax_line.ticklabel_format(axis="y", style="sci", scilimits=(-2, 3))
-            ax_line.set_ylabel(f"{LABELS.get(term, term)}\nrate", fontsize=8)
-            ax_line.grid(True, alpha=0.3)
+                ax.plot(times, values, color=color, ls=style, lw=1.4)
+            ax.axhline(0.0, lw=0.6, color="0.5", zorder=0)
+            ax.ticklabel_format(axis="y", style="sci", scilimits=(-2, 3))
+            ax.set_title(LABELS.get(term, term), loc="left")
+            ax.set_ylabel("rate")
             table += [(t, term, g, l, n) for t, g, l, n in zip(times, gain, loss, net)]
 
         handles = [Line2D([], [], color=GAIN, label=r"gain $\langle\max(T,0)\rangle_z$"),
                    Line2D([], [], color=LOSS, label=r"loss $\langle\min(T,0)\rangle_z$"),
                    Line2D([], [], color=NET, ls="--", label=r"net $\langle T\rangle_z$")]
-        axes[-1, 0].legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.35), ncol=3, frameon=False)
+        fig.legend(handles=handles, loc="outside lower center", ncol=3, frameon=False)
         axes[-1, 0].set_xlabel("time")
-        axes[0, 0].set_title("each term split by sign over z, at each time")
-        fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: signed local budget of {RESERVOIR_LABELS[energy]}")
+        fig.suptitle(f"{run_name(run_dir)}: local budget of {LABELS[energy]}\neach term split by sign over z"
+                     + n_sq_text)
 
-        output = args.output if (args.output and len(energies) == 1) else run_dir / f"local_budget_{energy}.png"
+        output = output_dir / f"{energy}.png"
+        output_dir.mkdir(parents=True, exist_ok=True)
         with output.with_suffix(".csv").open("w", encoding="utf-8", newline="") as handle:
             writer = csv.writer(handle)
             writer.writerow(["time", "term", "gain", "loss", "net"])
@@ -140,7 +151,7 @@ def main(argv=None):
         outputs.append(output)
     if not outputs:
         raise SystemExit("Nothing to plot.")
-    return outputs[0]
+    return outputs
 
 
 if __name__ == "__main__":

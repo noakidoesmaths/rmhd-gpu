@@ -34,27 +34,28 @@ energy changes; see `rmhdgpu/diagnostics/compressive_channels.py`).
           Q_ACR = Y_B + Y_g - (g - vA^2 K_b0) V_psi_x = g (V_rho_x - V_psi_x)
       which is the paper's second form of Eq. 78, rho (V_rho - V_psi) . g_eff.
       The pressure work -(g - vA^2 K_b0) V_psi_x is drawn with Y_B and Y_g;
-      the three thin ACR lines add up to Q_ACR. V_psi_x is the interval
+      the three thin solid ACR lines add up to Q_ACR. V_psi_x is the interval
       average -acr_B/(vA^2 K_b0); only when K_b0 = 0 (and g != 0) is the
       instantaneous V_psi_x column used instead. g, vA and K_b0 come from the
       run's input_copy.input.
-      The thermal part (acr_th) is not drawn: the paper keeps it in the
-      thermal budget, not in the heating, because what it powers is
-      dissipated back into heat. Note Y_g = -Q_DCF + (z- source), so Q_ACR and
-      Q_DCF can largely cancel (paper Sec. III.5).
+      The thermal part Y_th (acr_th) is drawn dashed for comparison but is
+      NOT added to Q_ACR: the paper keeps it in the thermal budget, not in
+      the heating, because what it powers is dissipated back into heat.
+      Note Y_g = -Q_DCF + (z- source), so Q_ACR and Q_DCF can largely
+      cancel (paper Sec. III.5).
 
 Forcing is not drawn; in a steady state Q_DCF + Q_CCR equals the forcing
 power into W+ (`w_plus_rhs_forcing`, see vis/plot_energy_budgets.py).
 Each legend entry gives its mean over the shaded window (default: last 40% of
-the run), and the same means go to a CSV next to the figure. `--average N`
-merges every N output intervals into one to smooth the curves.
+the run), and the same means go to a CSV next to the figure (dcf_ccr_acr.csv,
+or the --output path with .csv). `--average N` merges every N output
+intervals into one to smooth the curves.
 
     python vis/plot_dcf_ccr_acr.py RUN_DIRECTORY
     python vis/plot_dcf_ccr_acr.py RUN_DIRECTORY --tmin 100 --average 10 --show
 """
 
 import argparse
-import csv
 import sys
 from pathlib import Path
 
@@ -63,8 +64,8 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import finalize_figure, import_pyplot
-from vis.run_quantities import budget_rows, load_parameters, read_columns
+from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import budget_rows, load_parameters, read_columns, write_summary_csv
 
 
 def main(argv=None):
@@ -74,7 +75,8 @@ def main(argv=None):
     parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--average", type=int, default=1, metavar="N",
                         help="Merge every N output intervals into one for plotting (default 1: as saved).")
-    parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/dcf_ccr_acr.png.")
+    parser.add_argument("--output", type=Path,
+                        help="Image path; default: RUN_DIRECTORY/dcf_ccr_acr.png. The CSV goes next to it.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
@@ -85,7 +87,7 @@ def main(argv=None):
 
     columns = read_columns(run_dir / "scalar_diagnostics.csv")
     needed = ["w_plus_rhs_buoyancy", "w_minus_rhs_buoyancy", "w_plus_rhs_dissipation",
-              "total_energy_rhs_acr_B", "total_energy_rhs_acr_g"]
+              "total_energy_rhs_acr_B", "total_energy_rhs_acr_g", "total_energy_rhs_acr_th"]
     missing = [name for name in needed if name not in columns]
     if missing:
         raise SystemExit(f"{run_dir}/scalar_diagnostics.csv has no {', '.join(missing)} columns.")
@@ -98,6 +100,7 @@ def main(argv=None):
         "reflection_z_minus": columns["w_minus_rhs_buoyancy"],
         "Y_B": columns["total_energy_rhs_acr_B"],
         "Y_g": columns["total_energy_rhs_acr_g"],
+        "Y_th": columns["total_energy_rhs_acr_th"],  # drawn only, not part of Q_ACR
     }
     # Y_U = 0 and p div(V~_psi) = 0 in this box, but V~_psi . grad(p) is not
     # (see the module docstring): Q_ACR = Y_B + Y_g - (g - vA^2 K_b0) V_psi_x.
@@ -132,47 +135,36 @@ def main(argv=None):
         integral = np.cumsum(series * dt_rows)
         return np.diff(integral[ends]) / np.diff(time[ends])
 
+    t_start, t_end = time[rows[0] - 1], time[rows[-1]]
+    write_summary_csv([{"channel": name, "window_mean": f"{value:.10e}", "t_start": t_start, "t_end": t_end}
+                       for name, value in means.items()], output.with_suffix(".csv"))
+
     plt = import_pyplot(show=args.show)
-    fig, axes = plt.subplots(1, 3, figsize=(18, 5.2), sharex=True, constrained_layout=True)
-    # (channel, label, colour, line style, line width)
-    panels = [
-        ("DCF", [
-            ("Q_DCF", r"$Q_{DCF} = -\frac{g}{2}\langle\delta\rho\, z^+_x\rangle$", "tab:purple", "-", 1.8),
-        ]),
-        ("CCR", [
-            ("Q_CCR", r"$Q_{CCR} = -D^+$ (W$^+$ dissipation)", "tab:red", "-", 1.8),
-            ("reflection_z_minus", r"reflection: z$^-$ created, $\frac{g}{2}\langle\delta\rho\, z^-_x\rangle$",
-             "tab:cyan", "--", 1.0),
-        ]),
-        ("ACR", [
-            ("Q_ACR", r"$Q_{ACR} = g\,(V_{\rho,x} - V_{\psi,x})$", "black", "-", 1.8),
-            ("Y_B", r"$Y_B$ (magnetic)", "tab:orange", "-", 1.0),
-            ("Y_g", r"$Y_g$ (potential)", "tab:purple", "-", 1.0),
-            ("pressure_work", r"$-\tilde V_\psi\cdot\nabla p$ (pressure work)", "tab:green", "-", 1.0),
-        ]),
-    ]
-    for ax, (title, lines) in zip(axes, panels):
-        for name, label, color, style, width in lines:
-            ax.plot(t_mid, merged(channels[name]), color=color, ls=style, lw=width,
-                    label=f"{label}   mean {means[name]:.2e}")
-        ax.axhline(0.0, color="k", lw=0.6)
-        ax.axvspan(time[rows[0] - 1], time[rows[-1]], color="0.92", zorder=0)
+    fig, (ax_dcf, ax_ccr, ax_acr) = plt.subplots(1, 3, figsize=(18, 5.5), sharex=True)
+
+    def draw(ax, name, label, color, ls="-", lw=1.0):
+        """One channel, merged for plotting, with its window mean in the legend."""
+        ax.plot(t_mid, merged(channels[name]), color=color, ls=ls, lw=lw, label=f"{label}, mean {means[name]:.2e}")
+
+    draw(ax_dcf, "Q_DCF", r"$Q_{DCF} = -\frac{g}{2}\langle\delta\rho\, z^+_x\rangle$", COLORS["buoyancy"], lw=1.8)
+    draw(ax_ccr, "Q_CCR", r"$Q_{CCR} = -D^+$ ($W^+$ dissipation)", COLORS["dissipation"], lw=1.8)
+    draw(ax_ccr, "reflection_z_minus", r"reflection: $z^-$ created, $\frac{g}{2}\langle\delta\rho\, z^-_x\rangle$",
+         COLORS["z_minus"], ls="--")
+    draw(ax_acr, "Q_ACR", r"$Q_{ACR} = g\,(V_{\rho,x} - V_{\psi,x})$", COLORS["total"], lw=1.8)
+    draw(ax_acr, "Y_B", r"$Y_B$ (magnetic)", "tab:orange")
+    draw(ax_acr, "Y_g", r"$Y_g$ (potential)", "tab:purple")
+    draw(ax_acr, "pressure_work", r"$-\tilde V_\psi\cdot\nabla p$ (pressure work)", "tab:green")
+    draw(ax_acr, "Y_th", r"$Y_{th}$ (thermal, not in $Q_{ACR}$)", "tab:brown", ls="--")
+    for ax, title in zip((ax_dcf, ax_ccr, ax_acr), ("DCF", "CCR", "ACR")):
+        ax.axhline(0.0, color="black", lw=0.6)
+        ax.axvspan(t_start, t_end, color="0.92", zorder=0)
         ax.ticklabel_format(axis="y", style="sci", scilimits=(-2, 3))
         ax.set(title=title, xlabel="time", ylabel="rate")
-        ax.grid(True, alpha=0.3)
-        ax.legend(fontsize=7)
-
-    table_path = output.with_suffix(".csv")
-    with table_path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["channel", "window_mean", "t_start", "t_end"])
-        for name, value in means.items():
-            writer.writerow([name, f"{value:.10e}", time[rows[0] - 1], time[rows[-1]]])
-    print(f"Saved {table_path}")
+        ax.legend()
 
     merged_note = f", every {step} output intervals merged" if step > 1 else ""
-    fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: DCF, CCR and ACR heating{merged_note} "
-                 f"(window t = {time[rows[0] - 1]:.3g} to {time[rows[-1]]:.3g})")
+    fig.suptitle(f"{run_name(run_dir)}: DCF, CCR and ACR heating{merged_note} "
+                 f"(window t = {t_start:.3g} to {t_end:.3g})")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

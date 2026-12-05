@@ -188,6 +188,13 @@ def capture_panels(monkeypatch):
     return captured
 
 
+def plot_points(tmp_path, monkeypatch, points, fields):
+    """Run the script's main on ready-made points (read_run is replaced), one figure per field."""
+    monkeypatch.setattr(scan, "read_run", lambda run_dir, fields, **window: points)
+    (tmp_path / "placeholder_run").mkdir(exist_ok=True)
+    scan.main([str(tmp_path / "placeholder_run"), "--fields", *fields, "--output", str(tmp_path / "plots" / "scan.png")])
+
+
 def test_plot_draws_measured_and_slaved_log10_points_and_marks_omitted_points(
         tmp_path, monkeypatch, capsys):
     run = write_run(tmp_path / "steady", measured=4.0, alignment=0.5)
@@ -195,8 +202,7 @@ def test_plot_draws_measured_and_slaved_log10_points_and_marks_omitted_points(
     # Also omit a zero-amplitude point with a nonzero drive.
     points.append({**points[0], "forcing": -1.0, "saturated_rms": 0.0, "slaved_rms": 0.0})
     captured = capture_panels(monkeypatch)
-    for name in FIELDS:
-        scan.plot_field(points, name, tmp_path / "unused.png")
+    plot_points(tmp_path, monkeypatch, points, FIELDS)
     assert len(captured) == 3
     for panel, name in zip(captured, FIELDS):
         # The logarithm is taken of the data, so the axes themselves stay linear.
@@ -229,17 +235,16 @@ def test_regression_lines_recover_power_laws_and_appear_in_the_legend(
                         measured=0.5 * drives[-1]**0.8, kperp=2.0, alignment=0.5)
         points.extend(scan.read_run(run, ["drho", "db_par"]))
     captured = capture_panels(monkeypatch)
-    for name in ["drho", "db_par"]:
-        scan.plot_field(points, name, tmp_path / "unused.png")
+    plot_points(tmp_path, monkeypatch, points, ["drho", "db_par"])
 
     density = captured[0]
     x = np.log10([min(drives), max(drives)])  # The lines span only the fitted drives.
-    np.testing.assert_allclose(density["lines"]["Measured fit: slope 0.80"],
+    np.testing.assert_allclose(density["lines"]["measured fit: slope 0.80"],
                                np.column_stack([x, 0.8 * x + np.log10(0.5)]))
-    np.testing.assert_allclose(density["lines"]["Slaved fit: slope 1.00"],
+    np.testing.assert_allclose(density["lines"]["estimate fit: slope 1.00"],
                                np.column_stack([x, x + np.log10(0.25)]))
-    assert density["legend"] == [scan.MEASURED_LABEL, "Measured fit: slope 0.80",
-                                 scan.SLAVED_LABEL, "Slaved fit: slope 1.00"]
+    assert density["legend"] == [scan.MEASURED_LABEL, "measured fit: slope 0.80",
+                                 scan.SLAVED_LABEL, "estimate fit: slope 1.00"]
     assert "drho measured fit: slope 0.800" in capsys.readouterr().out
     # K_rho0 does not move F_b, so the magnetic panel has points but no line to fit.
     magnetic = captured[1]
@@ -292,27 +297,26 @@ def test_measured_and_slaved_fits_select_valid_points_independently(tmp_path, mo
         [(1.0, 1.0, 4.0), (2.0, 2.0, 2.0), (4.0, 4.0, 1.0), (8.0, 64.0, np.nan)]
     )]
     captured = capture_panels(monkeypatch)
-    scan.plot_field(points, "drho", tmp_path / "unused.png")
+    plot_points(tmp_path, monkeypatch, points, ["drho"])
     panel = captured[0]
     measured_x = np.log10([1.0, 8.0])
     slaved_x = np.log10([1.0, 4.0])
-    np.testing.assert_allclose(panel["lines"]["Measured fit: slope 1.90"],
+    np.testing.assert_allclose(panel["lines"]["measured fit: slope 1.90"],
                                np.column_stack([measured_x, 1.9 * measured_x - 0.6 * np.log10(2)]))
-    np.testing.assert_allclose(panel["lines"]["Slaved fit: slope -1.00"],
+    np.testing.assert_allclose(panel["lines"]["estimate fit: slope -1.00"],
                                np.column_stack([slaved_x, -slaved_x + np.log10(4)]), atol=1e-12)
     assert len(panel["lines"]) == 2  # No additional fixed-slope reference line.
     assert len(panel["offsets"][scan.MEASURED_LABEL]) == 4
     assert len(panel["offsets"][scan.SLAVED_LABEL]) == 3
-    assert panel["legend"] == [scan.MEASURED_LABEL, "Measured fit: slope 1.90",
-                               scan.SLAVED_LABEL, "Slaved fit: slope -1.00"]
+    assert panel["legend"] == [scan.MEASURED_LABEL, "measured fit: slope 1.90",
+                               scan.SLAVED_LABEL, "estimate fit: slope -1.00"]
 
 
 def test_cli_defaults_to_all_fields_and_writes_one_png_per_field_and_simple_summary(tmp_path):
     runs = [write_run(tmp_path / f"run_{index}", physics={"K_rho0": value}, measured=value)
             for index, value in enumerate([2.0, 7.0, 10.5])]
     summary = tmp_path / "scan.csv"
-    outputs = scan.main([*[str(run) for run in runs], "--output", str(tmp_path / "scan.png"),
-                         "--summary-output", str(summary)])
+    outputs = scan.main([*[str(run) for run in runs], "--output", str(tmp_path / "scan.png")])
     assert outputs == [tmp_path / f"scan_{name}.png" for name in FIELDS]
     for output in outputs:
         assert output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
@@ -341,7 +345,7 @@ def test_cli_accepts_absolute_globs_and_explicit_fields(tmp_path, monkeypatch):
     monkeypatch.setattr(scan, "finalize_figure", capture)
     summary = tmp_path / "selected.csv"
     scan.main([str(tmp_path / "case_*"), "--fields", "drho", "--parameter", "K_rho0",
-               "--output", str(tmp_path / "selected.png"), "--summary-output", str(summary)])
+               "--output", str(tmp_path / "selected.png")])
     with summary.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     assert panels == [("selected_drho.png", 1)]
@@ -447,3 +451,25 @@ def test_unstable_points_are_not_launched(tmp_path, monkeypatch):
     completed = driver.run_scan("K_rho0", [0.1, 4.0], BASE_DOCUMENT, tmp_path / "scan")
     assert len(calls) == 1  # Only the stable point ran.
     assert [path.name for path in completed] == ["K_rho0_01"]
+
+
+def test_zminus_figure_compares_window_mean_ratios(tmp_path, monkeypatch):
+    # z+ = 2 sqrt(W+) = 2, l_perp = 1/2 and g = 0.6: Eq. (73) is l_perp g rms(drho) / z+^2 = 0.075 rms(drho).
+    runs = []
+    for index, drho in enumerate([1.0, 2.0]):
+        run = write_run(tmp_path / f"run_{index}")
+        write_scalar_csv(run, ["time", "w_plus", "w_minus", "k_perp_plus", "w_plus_align",
+                               "drho_rms", "du_par_rms", "db_par_rms"],
+                         [[t, 1.0, 0.01 * drho**2, 2.0, 0.5, drho, 1.0, 1.0] for t in range(10)])
+        runs.append(str(run))
+    captured = capture_panels(monkeypatch)
+    outputs = scan.main([*runs, "--fields", "drho", "--zminus", "--output", str(tmp_path / "scan.png")])
+    assert outputs == [tmp_path / "scan_drho.png", tmp_path / "scan_zminus.png"]
+    with (tmp_path / "scan_zminus.csv").open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [float(row["predicted_ratio"]) for row in rows] == pytest.approx([0.075, 0.15])
+    assert [float(row["measured_ratio"]) for row in rows] == pytest.approx([0.1, 0.2])
+    zminus = captured[1]
+    assert zminus["scales"] == ("log", "log")
+    np.testing.assert_allclose(zminus["offsets"]["runs"], [[0.075, 0.1], [0.15, 0.2]])
+    assert "fit: slope 1.00, C = 1.3" in zminus["legend"]

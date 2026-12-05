@@ -26,19 +26,11 @@ from pathlib import Path
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vis._matplotlib import finalize_figure, import_pyplot
+from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
 from vis._snapshots import sector_columns_from_snapshots
 from vis.run_quantities import read_columns, safe_divide
 
 FIELDS = ("z_plus", "z_minus", "du_par", "db_par", "drho")
-LABELS = {
-    "z_plus": r"$z^+$",
-    "z_minus": r"$z^-$",
-    "du_par": r"$\delta u_\parallel$",
-    "db_par": r"$\delta B_\parallel$",
-    "drho": r"$\delta\rho$ (entropy)",
-}
-COLORS = {"z_plus": "tab:red", "z_minus": "tab:cyan", "du_par": "tab:green", "db_par": "tab:orange", "drho": "tab:blue"}
 
 
 def main(argv=None):
@@ -58,13 +50,11 @@ def main(argv=None):
     # Read the sector energies: from the CSV if it has them, else from the snapshots.
     csv_path = run_dir / "scalar_diagnostics.csv"
     columns = read_columns(csv_path) if csv_path.is_file() else {}
-    source = "scalar_diagnostics.csv"
     if "E_kz0_ky0_drho" not in columns:
         if not any((run_dir / "fullfields").glob("fullfield_*.h5")):
             raise SystemExit(f"{run_dir} has no E_kz0_* columns in scalar_diagnostics.csv and no "
                              "fullfield snapshots to sum instead; nothing to plot.")
         columns = sector_columns_from_snapshots(run_dir)
-        source = "snapshots"
     time = columns["time"]
 
     # Total energy in each sector. z+ and z- together are the Alfvenic energy
@@ -78,7 +68,7 @@ def main(argv=None):
     total = waves + twod + mean
 
     plt = import_pyplot(show=args.show)
-    fig, (ax_total, ax_mean, ax_kpar0) = plt.subplots(1, 3, figsize=(17, 5), constrained_layout=True)
+    fig, (ax_total, ax_mean, ax_kpar0) = plt.subplots(1, 3, figsize=(17, 5))
 
     # Panel 1: share of the total energy in each sector.
     ax_total.stackplot(
@@ -107,7 +97,7 @@ def main(argv=None):
                  title=r"Share of each field at $k_\parallel = 0$ (any $k_y$)")
     ax_mean.legend()
 
-    fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: energy at $k_\\parallel = 0$")
+    fig.suptitle(rf"{run_name(run_dir)}: energy at $k_\parallel = 0$")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

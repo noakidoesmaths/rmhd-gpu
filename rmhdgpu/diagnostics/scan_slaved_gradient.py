@@ -226,7 +226,6 @@ def plot_scan(parameter, run_dirs, scan_dir):
         "--parameter", parameter,
         "--fields", *FIELDS_DRIVEN_BY[parameter],
         "--output", str(output),
-        "--summary-output", str(output.with_suffix(".csv")),
     ]
     try:
         subprocess.run(command, cwd=REPO_ROOT, check=True)

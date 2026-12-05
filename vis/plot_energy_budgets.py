@@ -14,11 +14,12 @@ only the time-integration error. It should sit near zero.
 
 `--average N` merges every N output intervals into one, which smooths noisy
 terms such as stochastic forcing; the residual stays exact. `--separate` also
-writes one larger figure per reservoir, `budget_<reservoir>.png`, with W(t)
-above its budget. The projection term (energy removed by the k_par = 0 /
-kx = 0 / ky = 0 projections) is not drawn by default; `--hide` sets which
-terms are left off (`--hide` with no names draws everything). The residual
-always includes every term, so it stays a true check of the budget.
+writes one larger figure per reservoir, `energy_budgets_<reservoir>.png`
+(named after `--output`), with W(t) above its budget. The projection term
+(energy removed by the k_par = 0 / kx = 0 / ky = 0 projections) is not drawn
+by default; `--hide` sets which terms are left off (`--hide` with no names
+draws everything). The residual always includes every term, so it stays a
+true check of the budget.
 
 The term names are listed in `vis/plot_energy_terms.py`, which shows the same
 terms averaged over a window instead of against time.
@@ -36,10 +37,8 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import finalize_figure, import_pyplot
-from vis.run_quantities import RESERVOIR_LABELS, RESERVOIRS, TERM_COLORS, TERM_LABELS, read_columns
-
-LINESTYLES = {"exchange_nl": "--", "drive_KBKp": "-", "drive_KB": "-", "drive_Ks": "-"}
+from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import RESERVOIRS, read_columns
 
 
 def main(argv=None):
@@ -53,7 +52,8 @@ def main(argv=None):
                         help="Budget terms not to draw (default: projection; pass --hide alone to draw all). "
                              "The residual still includes them.")
     parser.add_argument("--separate", action="store_true",
-                        help="Also write budget_<reservoir>.png, one figure per reservoir with W(t) on top.")
+                        help="Also write one figure per reservoir with W(t) on top, "
+                             "named <output stem>_<reservoir>.png.")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/energy_budgets.png.")
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
@@ -102,51 +102,53 @@ def main(argv=None):
         budgets[name] = (rates, measured, residual)
 
     def draw_budget(ax, name):
+        """The drawn terms, the measured d_t W and the residual of one reservoir."""
         rates, measured, residual = budgets[name]
         for term, rate in rates.items():
-            if term in args.hide:
-                continue
-            ax.plot(t_mid[shown], rate[shown], color=TERM_COLORS.get(term), ls=LINESTYLES.get(term, "-"),
-                    lw=1.5, label=TERM_LABELS.get(term, term))
+            if term not in args.hide:
+                # Forcing is large and noisy in a forced run, so it is drawn lighter to
+                # keep the other terms readable underneath it.
+                ax.plot(t_mid[shown], rate[shown], color=COLORS.get(term), ls="--" if term == "exchange_nl" else "-",
+                        alpha=0.45 if term == "forcing" else 1.0, label=LABELS.get(term, term))
         # Measured d_t W thin, finely dashed and drawn under the terms, so it does
         # not hide them; the residual stays dark on top.
         ax.plot(t_mid[shown], measured[shown], color="0.5", ls=(0, (2, 2)), lw=0.8, zorder=1,
                 label=r"measured $d_tW$")
         ax.plot(t_mid[shown], residual[shown], color="black", lw=3.0, label="residual")
-        ax.axhline(0.0, color="k", lw=0.6)
+        ax.axhline(0.0, color="black", lw=0.6)
         ax.ticklabel_format(axis="y", style="sci", scilimits=(-2, 3))
-        ax.grid(True, alpha=0.3)
+        ax.legend()
 
-    plt = import_pyplot(show=args.show)
-    fig, axes = plt.subplots(2, 3, figsize=(17, 9), constrained_layout=True, sharex=True)
-    for ax, name in zip(axes.flat, RESERVOIRS):
-        draw_budget(ax, name)
-        ax.set_title(f"{RESERVOIR_LABELS[name]} budget")
-        ax.legend(fontsize=7)
-    for ax in axes[-1]:
-        ax.set_xlabel("time")
-    for ax in axes[:, 0]:
-        ax.set_ylabel("rate of change")
     merged = f", every {step} output intervals merged" if step > 1 else ""
     hidden = [term for term in args.hide if any(f"_rhs_{term}" in col for col in columns)]
     if hidden:
         merged += f" ({', '.join(hidden)} not drawn)"
-    fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: energy budgets{merged}")
+
+    plt = import_pyplot(show=args.show)
+    fig, axes = plt.subplots(2, 3, figsize=(17, 9.5), sharex=True)
+    for ax, name in zip(axes.flat, RESERVOIRS):
+        draw_budget(ax, name)
+        ax.set_title(f"{LABELS[name]} budget")
+    for ax in axes[-1]:
+        ax.set_xlabel("time")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("rate of change")
+    fig.suptitle(f"{run_name(run_dir)}: energy budgets{merged}")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
 
     if args.separate:
+        window = (time >= (args.tmin if args.tmin is not None else -np.inf)) & \
+                 (time <= (args.tmax if args.tmax is not None else np.inf))
         for name in RESERVOIRS:
-            fig, (ax_energy, ax_budget) = plt.subplots(2, 1, figsize=(9, 7.5), sharex=True, constrained_layout=True,
+            fig, (ax_energy, ax_budget) = plt.subplots(2, 1, figsize=(9, 7.5), sharex=True,
                                                        gridspec_kw={"height_ratios": [1, 2]})
-            window = (time >= (args.tmin if args.tmin is not None else -np.inf)) & \
-                     (time <= (args.tmax if args.tmax is not None else np.inf))
-            ax_energy.plot(time[window], columns[name][window], color="k", lw=2)
-            ax_energy.set(ylabel=RESERVOIR_LABELS[name], title=f"{RESERVOIR_LABELS[name]} and its budget{merged}")
-            ax_energy.grid(True, alpha=0.3)
+            ax_energy.plot(time[window], columns[name][window], color=COLORS[name], lw=2)
+            ax_energy.set_ylabel(LABELS[name])
             draw_budget(ax_budget, name)
             ax_budget.set(xlabel="time", ylabel="rate of change")
-            ax_budget.legend(fontsize=8)
-            finalize_figure(fig, output_path=output.with_name(f"budget_{name}.png"), show=args.show, plt=plt)
+            fig.suptitle(f"{run_name(run_dir)}: {LABELS[name]} and its budget{merged}")
+            finalize_figure(fig, output_path=output.with_name(f"{output.stem}_{name}{output.suffix}"),
+                            show=args.show, plt=plt)
     return output
 
 

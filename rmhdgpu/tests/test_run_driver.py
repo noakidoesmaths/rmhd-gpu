@@ -74,7 +74,6 @@ def test_output_dir_defaults_relative_to_input_file(tmp_path, monkeypatch) -> No
         "aw_packet.input",
         "decay_spectra.input",
         "decay_spectra_auto.input",
-        "decay_spectra_gpu.input",
         "forced_turbulence.input",
     ],
 )
@@ -105,9 +104,10 @@ def test_example_input_files_still_run(example_name: str, tmp_path) -> None:
         ]
     )
 
-    output_dir = case_dir / "outputs"
-    assert (output_dir / "resolved_config.toml").exists()
-    assert (output_dir / "scalar_diagnostics.csv").exists()
+    # Each example names its own output_dir (outputs, outputs_alfven, ...).
+    resolved = list(case_dir.glob("*/resolved_config.toml"))
+    assert len(resolved) == 1
+    assert (resolved[0].parent / "scalar_diagnostics.csv").exists()
 
 
 def test_cli_only_mode_still_works(tmp_path) -> None:

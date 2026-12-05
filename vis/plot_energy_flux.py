@@ -45,6 +45,9 @@ Bands are +- one standard error from block averages (--blocks): the
 window is split into blocks, Pi is computed for each block's mean, and the
 scatter of the blocks gives the error.
 
+The plotted curves are also written to energy_flux_summary.csv (in general
+<output stem>_summary.csv, next to the figure).
+
     python vis/plot_energy_flux.py RUN_DIRECTORY --tmin 200
     python vis/plot_energy_flux.py RUN_DIRECTORY --tmin 200 --blocks 6 --show
 """
@@ -59,11 +62,8 @@ import numpy as np
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vis._matplotlib import finalize_figure, import_pyplot
+from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import budget_rates, budget_rows, describe_window, read_columns, time_window, write_summary_csv
-
-LABELS = {"total": "total", "z_plus": r"$z^+$", "z_minus": r"$z^-$", "compressive": "compressive (total $- z^\\pm$)"}
-COLORS = {"total": "k", "z_plus": "tab:red", "z_minus": "tab:cyan", "compressive": "tab:blue"}
 
 
 def main(argv=None):
@@ -84,9 +84,7 @@ def main(argv=None):
         raise SystemExit(f"{flux_path} not found; runs made before the energy-flux diagnostic do not have it.")
     output = args.output or run_dir / "energy_flux.png"
 
-    # ------------------------------------------------------------------
     # Read energy_flux.csv into {quantity: array[time, shell]}.
-    # ------------------------------------------------------------------
     rows_by_quantity = {}
     with flux_path.open(newline="") as handle:
         for row in csv.DictReader(handle):
@@ -104,9 +102,7 @@ def main(argv=None):
     shell_width = kperp[1] - kperp[0]
     upper_edge = kperp + shell_width / 2
 
-    # ------------------------------------------------------------------
     # Average over the window, in blocks, and form the fluxes.
-    # ------------------------------------------------------------------
     window = time_window(times, tmin=args.tmin, tmax=args.tmax)
     window_rows = np.flatnonzero(window)
     blocks = np.array_split(window_rows, args.blocks)
@@ -121,7 +117,8 @@ def main(argv=None):
         """Mean over blocks, and its standard error from the scatter of the blocks."""
         return per_block.mean(axis=0), per_block.std(axis=0, ddof=1) / np.sqrt(len(per_block))
 
-    # Pi(K) = - sum_{k < K} T(k): a cumulative sum over shells.
+    # Pi(K) = - sum_{k < K} T(k): a cumulative sum over shells. The compressive
+    # part is total - z+ - z- (sets without compressive fields have none).
     transfer = {name: block_means(f"nonlinear_{name}") for name in ("total", "z_plus", "z_minus")
                 if f"nonlinear_{name}" in rates}
     if {"total", "z_plus", "z_minus"} <= set(transfer):
@@ -169,13 +166,11 @@ def main(argv=None):
         row["dissipated_below_K"] = dissipated[0][index]
         row["eps"] = eps
         summary.append(row)
-    write_summary_csv(summary, output.with_name("energy_flux_summary.csv"))
+    # Not output.with_suffix(".csv"): by default that would overwrite the input energy_flux.csv.
+    write_summary_csv(summary, output.with_name(f"{output.stem}_summary.csv"))
 
-    # ------------------------------------------------------------------
-    # Figure.
-    # ------------------------------------------------------------------
     plt = import_pyplot(show=args.show)
-    fig, (ax_flux, ax_budget) = plt.subplots(1, 2, figsize=(14, 5.5), constrained_layout=True)
+    fig, (ax_flux, ax_budget) = plt.subplots(1, 2, figsize=(14, 5.5))
 
     for name, (mean, error) in flux.items():
         width = 4 if name == "total" else 1.5  # thick, so it stays visible under a partition that equals it
@@ -188,12 +183,11 @@ def main(argv=None):
     ax_flux.set(xscale="log", xlabel=r"$K$ (upper edge of the $k_\perp$ shell)", ylabel=r"$\Pi(K)\,/\,\varepsilon$",
                 title=r"Nonlinear energy flux through $k_\perp = K$")
     ax_flux.legend()
-    ax_flux.grid(alpha=0.3, which="both")
 
     for label, (mean, error), color in (
             (r"injected below $K$ (linear terms)", injected_linear, "tab:green"),
-            (r"$\Pi(K)$: crosses $K$", flux["total"], "k"),
-            (r"dissipated below $K$", dissipated, "tab:red")):
+            (r"$\Pi(K)$: crosses $K$", flux["total"], COLORS["total"]),
+            (r"dissipated below $K$", dissipated, COLORS["dissipation"])):
         ax_budget.plot(K, mean[:last], color=color, marker="o", ms=3, label=label)
         ax_budget.fill_between(K, (mean - error)[:last], (mean + error)[:last], color=color, alpha=0.2, lw=0)
     ax_budget.plot(K, (flux["total"][0] + dissipated[0])[:last], color="0.4", ls="--",
@@ -203,11 +197,10 @@ def main(argv=None):
     ax_budget.axhline(0, color="0.5", lw=0.8)
     ax_budget.set(xscale="log", xlabel=r"$K$", ylabel="rate of change of total energy",
                   title="Total-energy budget below $K$")
-    ax_budget.legend(fontsize=9)
-    ax_budget.grid(alpha=0.3, which="both")
+    ax_budget.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=2)  # below: the curves fill the panel
 
-    fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: energy flux, {describe_window(args.tmin, args.tmax)}, "
-                 f"$\\varepsilon$ = {eps:.3g}")
+    fig.suptitle(f"{run_name(run_dir)}: energy flux, {describe_window(args.tmin, args.tmax)}, "
+                 rf"$\varepsilon$ = {eps:.3g}")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

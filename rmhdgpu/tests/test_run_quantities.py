@@ -139,3 +139,10 @@ def test_resolve_run_dirs(tmp_path):
     assert found == [(tmp_path / "a").resolve(), (tmp_path / "b").resolve()]
     with pytest.raises(ValueError, match="No matching"):
         rq.resolve_run_dirs([str(tmp_path / "missing_*")])
+
+
+def test_default_output_dir_is_never_the_working_directory(tmp_path):
+    one, two, three = tmp_path / "a" / "run_1", tmp_path / "a" / "run_2", tmp_path / "b" / "run_3"
+    assert rq.default_output_dir([one]) == one  # one run: inside it
+    assert rq.default_output_dir([one, two]) == (tmp_path / "a").resolve()  # the folder holding them
+    assert rq.default_output_dir([one, three]) == tmp_path.resolve()  # different folders: common parent

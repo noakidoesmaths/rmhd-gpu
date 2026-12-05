@@ -28,6 +28,8 @@ numbers are printed and saved to stationarity.csv next to the figure.
 A small test has little power when N is small: with N ~ 10 even a large
 drift can be within 2 sigma. If so, run longer before trusting the averages.
 
+Reads `scalar_diagnostics.csv`.
+
     python vis/plot_stationarity.py RUN_DIRECTORY --tmin 200
     python vis/plot_stationarity.py RUN_DIRECTORY --quantities total_energy w_minus --blocks 6 --show
 """
@@ -41,16 +43,16 @@ import numpy as np
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vis._matplotlib import finalize_figure, import_pyplot
+from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import budget_rates, budget_rows, read_columns, time_window, write_summary_csv
 
 DEFAULT_QUANTITIES = ("total_energy", "w_plus", "w_minus", "drho_rms")
-LABELS = {
-    "total_energy": "total energy",
-    "w_plus": r"$W^+$",
-    "w_minus": r"$W^-$",
-    "drho_rms": r"rms $\delta\rho$",
+# Label and colour of the default quantities that are not plain LABELS / COLORS entries.
+LABEL_AND_COLOR = {
+    "total_energy": ("total energy", COLORS["total"]),
+    "drho_rms": (f"rms {LABELS['drho']}", COLORS["drho"]),
 }
+BLOCK_COLOR = "tab:pink"  # the block means; no quantity uses it
 
 
 def correlation_time(time, values):
@@ -94,10 +96,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     run_dir = args.run_dir.expanduser().resolve()
-    csv_path = run_dir if run_dir.is_file() else run_dir / "scalar_diagnostics.csv"
-    output = args.output or csv_path.parent / "stationarity.png"
+    if run_dir.is_file():  # the CSV was given
+        run_dir = run_dir.parent
+    output = (args.output or run_dir / "stationarity.png").expanduser().resolve()
 
-    columns = read_columns(csv_path)
+    columns = read_columns(run_dir / "scalar_diagnostics.csv")
     time = columns["time"]
     window = time_window(time, tmin=args.tmin, tmax=args.tmax)
     window_start, window_end = time[window][0], time[window][-1]
@@ -110,9 +113,7 @@ def main(argv=None):
     if not quantities:
         raise SystemExit("None of the requested quantities are in the CSV; nothing to test.")
 
-    # ------------------------------------------------------------------
     # Steps 1 and 2: drift between the two halves of the window, in units of its noise.
-    # ------------------------------------------------------------------
     results = []
     for name in quantities:
         values = columns[name][window]
@@ -161,9 +162,7 @@ def main(argv=None):
               f"{row['error_of_mean'] / row['mean']:10.3f} {row['relative_drift']:+8.3f} "
               f"{row['drift_sigma']:6.1f}  {verdict}")
 
-    # ------------------------------------------------------------------
     # Step 3: window-averaged budget of the total energy.
-    # ------------------------------------------------------------------
     has_budget = "total_energy_rhs_total" in columns
     if has_budget:
         rows = budget_rows(time, tmin=args.tmin, tmax=args.tmax)
@@ -181,20 +180,18 @@ def main(argv=None):
     else:
         print("\nNo total_energy_rhs_* columns in the CSV; skipping the budget panel.")
 
-    write_summary_csv(results, output.with_name("stationarity.csv"))
+    write_summary_csv(results, output.with_suffix(".csv"))
 
-    # ------------------------------------------------------------------
     # Figure: one time-series panel per quantity on the left, the budget on the right.
-    # ------------------------------------------------------------------
     plt = import_pyplot(show=args.show)
     mosaic = [[name, "budget"] for name in quantities]
-    fig, axes = plt.subplot_mosaic(mosaic, figsize=(15, 2.8 * len(quantities) + 1),
-                                   width_ratios=[2.2, 1], constrained_layout=True)
+    fig, axes = plt.subplot_mosaic(mosaic, figsize=(15, 2.8 * len(quantities) + 1), width_ratios=[2.2, 1])
 
     for row in results:
         name = row["quantity"]
+        label, color = LABEL_AND_COLOR.get(name, (LABELS.get(name, name), COLORS.get(name)))
         ax = axes[name]
-        ax.plot(time, columns[name], color="tab:blue", lw=1)
+        ax.plot(time, columns[name], color=color, lw=1)
         ax.axvspan(window_start, window_end, color="0.92", zorder=0, label="window")
 
         # Window mean and its error band.
@@ -208,33 +205,31 @@ def main(argv=None):
         for start, end in zip(block_edges[:-1], block_edges[1:]):
             in_block = window & (time >= start) & (time <= end)
             ax.errorbar((start + end) / 2, columns[name][in_block].mean(), xerr=(end - start) / 2,
-                        yerr=block_error, color="tab:red", capsize=3, lw=1.5)
+                        yerr=block_error, color=BLOCK_COLOR, capsize=3, lw=1.5)
 
-        verdict = "steady" if row["steady"] else "drifting"
-        ax.set_title(f"{LABELS.get(name, name)}: drift {row['relative_drift']:+.1%} "
-                     f"({row['drift_sigma']:.1f}$\\sigma$, {verdict}), $\\tau$ = {row['correlation_time']:.1f}, "
-                     f"N $\\approx$ {row['n_independent']:.0f} independent", fontsize=10)
-        ax.set_ylabel(LABELS.get(name, name))
-        ax.grid(alpha=0.3)
-    axes[quantities[0]].plot([], [], color="tab:red", label=f"{args.blocks} block means")
-    axes[quantities[0]].legend(loc="upper left", fontsize=8)
+        verdict = "Steady" if row["steady"] else "Drifting"
+        ax.set_title(f"{verdict}: drift {row['relative_drift']:+.1%} = {row['drift_sigma']:.1f}$\\sigma$, "
+                     f"$\\tau$ = {row['correlation_time']:.1f}, N $\\approx$ {row['n_independent']:.0f} independent")
+        ax.set_ylabel(label)
+    axes[quantities[0]].plot([], [], color=BLOCK_COLOR, label=f"{args.blocks} block means")
+    axes[quantities[0]].legend(loc="upper center")
     axes[quantities[-1]].set_xlabel("time")
 
     ax_budget = axes["budget"]
     if has_budget:
-        labels = list(terms) + ["measured dE/dt", "residual"]
+        labels = [LABELS.get(term, term) for term in terms] + ["measured dE/dt", "residual"]
         values = list(terms.values()) + [measured, residual]
-        colors = ["tab:green" if value > 0 else "tab:red" for value in terms.values()] + ["k", "0.6"]
+        colors = [COLORS.get(term, "0.5") for term in terms] + [COLORS["measured"], "0.75"]
         ax_budget.barh(labels, values, color=colors)
         ax_budget.axvline(0, color="k", lw=0.8)
         ax_budget.invert_yaxis()
+        ax_budget.grid(axis="y", visible=False)
         ax_budget.set(xlabel="window-averaged rate of change of total energy",
-                      title=f"Total-energy budget\nnet = {imbalance:+.1%} of dissipation")
-        ax_budget.grid(axis="x", alpha=0.3)
+                      title=f"Total-energy budget, net = {imbalance:+.1%} of dissipation")
     else:
         ax_budget.set_axis_off()
 
-    fig.suptitle(f"{csv_path.parent.name}: stationarity over t = {window_start:g} to {window_end:g}")
+    fig.suptitle(f"{run_name(run_dir)}: stationarity over t = {window_start:g} to {window_end:g}")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

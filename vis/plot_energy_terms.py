@@ -27,15 +27,15 @@ The terms (see `rmhdgpu/diagnostics/compressive_channels.py`):
 panels. The shares and the residual still count them, so the shares of the
 bars that are drawn need not add up to 100%.
 
-The same numbers are written to a CSV next to the figure. For the terms
-against time, use `vis/plot_budget.py CSV --quantity w_par_u`.
+The same numbers are written to a CSV next to the figure (energy_terms.csv,
+or the --output path with .csv). For the terms against time, use
+`vis/plot_energy_budgets.py`.
 
     python vis/plot_energy_terms.py RUN_DIRECTORY
     python vis/plot_energy_terms.py RUN_DIRECTORY --tmin 5 --blocks 8 --show
 """
 
 import argparse
-import csv
 import sys
 from pathlib import Path
 
@@ -44,10 +44,8 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import finalize_figure, import_pyplot
-from vis.run_quantities import RESERVOIR_LABELS as TITLES
-from vis.run_quantities import RESERVOIRS, TERM_LABELS, budget_rates, budget_rows, read_columns
-
+from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import RESERVOIRS, budget_rates, budget_rows, read_columns, write_summary_csv
 
 
 def main(argv=None):
@@ -58,7 +56,8 @@ def main(argv=None):
     parser.add_argument("--hide", nargs="+", default=[], metavar="TERM",
                         help="Budget terms not to draw, e.g. projection (shares and residual still count them).")
     parser.add_argument("--blocks", type=int, default=4, help="Blocks for the error bars (default 4).")
-    parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/energy_terms.png.")
+    parser.add_argument("--output", type=Path,
+                        help="Image path; default: RUN_DIRECTORY/energy_terms.png. The CSV goes next to it.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
@@ -75,10 +74,11 @@ def main(argv=None):
     time = columns["time"]
     rows = budget_rows(time, tmin=args.tmin, tmax=args.tmax)
     blocks = [block for block in np.array_split(rows, min(max(args.blocks, 1), rows.size)) if block.size]
+    t_start, t_end = time[rows[0] - 1], time[rows[-1]]
 
     plt = import_pyplot(show=args.show)
-    fig, axes = plt.subplots(2, 3, figsize=(17, 9), constrained_layout=True)
-    table = []  # (quantity, term, rate, std_err, share)
+    fig, axes = plt.subplots(2, 3, figsize=(17, 9.5))
+    table = []  # one row per (reservoir, term), written to the CSV
 
     for ax, name in zip(axes.flat, RESERVOIRS):
         rates = budget_rates(columns, name, rows)
@@ -93,36 +93,29 @@ def main(argv=None):
             rate = rates[term]
             error = np.std([b[term] for b in block_rates], ddof=1) / np.sqrt(len(blocks)) if len(blocks) > 1 else 0.0
             share = rate / gains if rate > 0 else (rate / losses if rate < 0 else 0.0)
-            table.append((name, term, rate, error, share))
+            table.append({"quantity": name, "term": term, "rate": f"{rate:.10e}", "std_err": f"{error:.3e}",
+                          "share": f"{share:.4f}", "t_start": t_start, "t_end": t_end})
             if term in args.hide:
                 continue
-            labels.append(f"{TERM_LABELS.get(term, term)}\n{abs(share):.0%} of {'gains' if rate > 0 else 'losses'}")
+            labels.append(f"{LABELS.get(term, term)}\n{abs(share):.0%} of {'gains' if rate > 0 else 'losses'}")
             values.append(rate)
             errors.append(error)
             colors.append("tab:green" if rate > 0 else "tab:red")
-        table.append((name, "measured_dt", rates["measured_dt"], 0.0, np.nan))
-        table.append((name, "residual", rates["residual"], 0.0, np.nan))
+        for term in ("measured_dt", "residual"):
+            table.append({"quantity": name, "term": term, "rate": f"{rates[term]:.10e}", "std_err": f"{0.0:.3e}",
+                          "share": "nan", "t_start": t_start, "t_end": t_end})
 
         position = np.arange(len(values))[::-1]
         ax.barh(position, values, xerr=errors, color=colors, capsize=3)
-        ax.set_yticks(position, labels, fontsize=8)
-        ax.axvline(0.0, color="k", lw=0.8)
+        ax.set_yticks(position, labels)
+        ax.axvline(0.0, color="black", lw=0.8)
         ax.xaxis.set_major_locator(plt.MaxNLocator(5))
         ax.ticklabel_format(axis="x", style="sci", scilimits=(-2, 3))
-        ax.set_xlabel("rate")
-        ax.set_title(f"{TITLES[name]}   (residual {rates['residual']:.1e})")
+        ax.set(xlabel="rate", title=f"{LABELS[name]} (residual {rates['residual']:.1e})")
 
-    table_path = output.with_suffix(".csv")
-    with table_path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["quantity", "term", "rate", "std_err", "share", "t_start", "t_end"])
-        for name, term, rate, error, share in table:
-            writer.writerow([name, term, f"{rate:.10e}", f"{error:.3e}", f"{share:.4f}",
-                             time[rows[0] - 1], time[rows[-1]]])
-    print(f"Saved {table_path}")
-
-    fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: budget terms, mean over "
-                 f"t = {time[rows[0] - 1]:.3g} to {time[rows[-1]]:.3g} ({len(blocks)} blocks for error bars)")
+    write_summary_csv(table, output.with_suffix(".csv"))
+    fig.suptitle(f"{run_name(run_dir)}: budget terms, mean over t = {t_start:.3g} to {t_end:.3g} "
+                 f"({len(blocks)} blocks for error bars)")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

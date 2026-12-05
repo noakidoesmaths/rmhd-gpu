@@ -10,13 +10,12 @@ along z = z0 + vA t and energy in z- moves down along z = z0 - vA t. Each panel
 is one quantity from `z_profiles.csv` (written with the spectra, see
 `rmhdgpu/diagnostics/z_profiles.py`) as a colour map in (t, z). The panels for
 w_plus and w_minus get dashed lines at their propagation speed, wrapped
-around the periodic box.
+around the periodic box (vA from `--vA`, else from scalar_diagnostics.csv).
+`--subtract-mean` removes each time's z-average, which leaves only the
+z-structure that the transport terms move around.
 
     python vis/plot_z_profiles.py RUN_DIRECTORY
     python vis/plot_z_profiles.py RUN_DIRECTORY --quantities w_plus w_minus slow_flux --show
-
-`--subtract-mean` removes each time's z-average, which leaves only the
-z-structure that the transport terms move around.
 """
 
 import argparse
@@ -29,7 +28,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import finalize_figure, import_pyplot
+from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
 
 DEFAULT_QUANTITIES = ("w_plus", "w_minus", "w_plus_buoyancy", "w_par_u", "w_par_b", "slow_flux")
 # Signed quantities get a symmetric colour map.
@@ -53,7 +52,7 @@ def main(argv=None):
     run_dir = args.run_dir.expanduser().resolve()
     if run_dir.is_file():  # the CSV was given
         run_dir = run_dir.parent
-    output = args.output or run_dir / "z_profiles.png"
+    output = (args.output or run_dir / "z_profiles.png").expanduser().resolve()
 
     csv_path = run_dir / "z_profiles.csv"
     if not csv_path.is_file():
@@ -81,7 +80,7 @@ def main(argv=None):
     plt = import_pyplot(show=args.show)
     ncols = min(3, len(args.quantities))
     nrows = -(-len(args.quantities) // ncols)
-    fig, axes = plt.subplots(nrows, ncols, figsize=(5.2 * ncols, 4.2 * nrows), constrained_layout=True, squeeze=False)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(5.2 * ncols, 4.2 * nrows), squeeze=False)
 
     for ax, name in zip(axes.flat, args.quantities):
         values = data[name]
@@ -100,12 +99,13 @@ def main(argv=None):
                 z_line = np.mod(z0 + SPEED_SIGN[name] * vA * (times - times[0]), Lz)
                 z_line[np.abs(np.diff(z_line, prepend=z_line[0])) > 0.5 * Lz] = np.nan  # break at the wrap
                 ax.plot(times, z_line, "w--", lw=0.8)
-        ax.set(xlabel="time", ylabel="z", title=name + (" (minus z-mean)" if args.subtract_mean else ""),
+        ax.set(xlabel="time", ylabel="z", title=LABELS.get(name, name) + (" minus its z-mean" if args.subtract_mean else ""),
                ylim=(zs[0], zs[-1]))
+        ax.grid(False)  # no grid over a colour map
     for ax in list(axes.flat)[len(args.quantities):]:
         ax.axis("off")
 
-    fig.suptitle(f"{run_dir.parent.name}/{run_dir.name}: perpendicular averages against z and t")
+    fig.suptitle(f"{run_name(run_dir)}: perpendicular averages against z and time")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 
