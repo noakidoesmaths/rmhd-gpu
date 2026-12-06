@@ -10,6 +10,50 @@ import math
 import numpy as np
 
 MODEL = "random_increment_phase"
+ORTHOGONAL_MODEL = "orthogonal_template_phase"
+MODELS = frozenset({MODEL, ORTHOGONAL_MODEL})
+
+
+def _orthogonal_template_direction(control, branch, before, old, weights, angles, shell):
+    """Build an equal-energy random-phase direction orthogonal to `before`.
+
+    Every forced mode gets equal energy amplitude from `control.templates`
+    (scaled to `sqrt(shell)` so the projection coefficient is dimensionless and
+    order unity), then the real energy-inner-product component along `before`
+    is subtracted so `Re<a, u_orth> = 0`. Removing that linear cross term
+    eliminates sign-conditioning favoritism toward the largest mode while
+    keeping exact target work through the quadratic term `b^2 <u_orth, u_orth>`.
+    For multiple parallel planes, each plane is orthogonalized independently
+    and scaled to norm `shell / n_planes`.
+    """
+    backend, xp = control.backend, control.backend.xp
+    scale = backend.asarray(math.sqrt(shell), dtype=control.grid.real_dtype)
+    raw = scale * xp.abs(control.templates[branch]) * xp.exp(1j * angles)
+    raw_np = backend.to_numpy(raw).astype(np.complex128)
+    if len(control.kz_indices) == 1:
+        proj = math.fsum(weights * np.real(np.conj(old) * raw_np)) / shell
+        direction = raw - backend.asarray(proj, dtype=control.grid.real_dtype) * before
+        actual = backend.to_numpy(direction).astype(np.complex128)
+        norm = math.fsum(weights * abs(actual) ** 2)
+        if not math.isfinite(norm) or norm <= 0.0:
+            raise ValueError("Degenerate or nonfinite orthogonal-template forcing direction.")
+        return direction
+
+    count = control.perpendicular_mode_count
+    target = shell / len(control.kz_indices)
+    direction = raw.copy()
+    for index, _ in enumerate(control.kz_indices):
+        rows = slice(index * count, (index + 1) * count)
+        plane_shell = math.fsum(weights[rows] * abs(old[rows]) ** 2)
+        if plane_shell > 0.0:
+            proj = math.fsum(weights[rows] * np.real(np.conj(old[rows]) * raw_np[rows])) / plane_shell
+            direction[rows] = raw[rows] - backend.asarray(proj, dtype=control.grid.real_dtype) * before[rows]
+        actual = backend.to_numpy(direction[rows]).astype(np.complex128)
+        norm = math.fsum(weights[rows] * abs(actual) ** 2)
+        if not math.isfinite(norm) or norm <= 0.0:
+            raise ValueError("Degenerate or nonfinite orthogonal-template plane direction.")
+        direction[rows] *= backend.asarray(math.sqrt(target / norm), dtype=control.grid.real_dtype)
+    return direction
 
 
 def signed_amplitude(log_gain, overlap, norm_ratio=1.0):
@@ -72,10 +116,13 @@ def apply(control, state, branch, event, before):
     amplitude = applied_amplitude = 0.0
     if g > 0:
         angles = backend.asarray(theta, dtype=control.grid.real_dtype)
-        direction = before*xp.exp(1j*angles)
-        if len(control.kz_indices) > 1:
-            from rmhdgpu.forcing_planes import equal_plane_direction
-            direction = equal_plane_direction(control, branch, direction, angles, shell)
+        if control.settings.phase_model == ORTHOGONAL_MODEL:
+            direction = _orthogonal_template_direction(control, branch, before, old, weights, angles, shell)
+        else:
+            direction = before*xp.exp(1j*angles)
+            if len(control.kz_indices) > 1:
+                from rmhdgpu.forcing_planes import equal_plane_direction
+                direction = equal_plane_direction(control, branch, direction, angles, shell)
         native_direction = backend.to_numpy(direction).astype(np.complex128)
         direction_norm = math.fsum(weights*abs(native_direction)**2)
         overlap = math.fsum(weights*np.real(np.conj(old)*native_direction))/shell
@@ -87,10 +134,10 @@ def apply(control, state, branch, event, before):
         control.equation.forcing_seed_branch(control, state, branch, after)
         record["injection_events"] += 1
     elif g < 0:
-        # angles remain their initial zeros for this model. This is precisely
-        # the existing phase-none multiplication, including its dtype/order.
-        factor = xp.exp(g*(1-1j*xp.tan(control.angles[branch])))
-        control.equation.forcing_apply_gain(control, state, branch, factor)
+        # Negative gains use real multiplicative damping on the branch's
+        # configured damping_scope ("shell" preserves the exact legacy path).
+        from rmhdgpu.forcing_control import apply_negative_gain
+        apply_negative_gain(control, state, branch, g)
         record["damping_events"] += 1
     else:
         # In particular, do not multiply by complex one: preserve signed zeros.
@@ -184,7 +231,21 @@ def restore(control, saved):
     control.phase_history=validated
 
 
-def metadata():
+def metadata(phase_model=MODEL):
+    if phase_model == ORTHOGONAL_MODEL:
+        return dict(
+            raw_direction="u_raw_k = sqrt(E_shell) |T_k| exp(i theta_k) with equal modal template energy w_k |T_k|^2 = 1/N_modes, then u = u_raw - (Re<a, u_raw>/<a,a>) a so Re<a, u> = 0",
+            positive_gain="Orthogonalized additive kick: c = Re<a,u>/<a,a> ~ 0, alpha = <u,u>/<a,a>; b = signed_amplitude(g, c, alpha) ~ sqrt(expm1(2g)/alpha); a_new = a + b*u",
+            negative_gain="Unchanged phase-none real multiplicative damping; no random increment",
+            zero_gain="No field operation; exact identity",
+            draw_schedule="One full-circle draw per mode at every actual event, including damping/zero events and final flush; only positive gains apply the direction. No startup or pending-interval draws.",
+            streams="SeedSequence(forcing_seed).spawn(4); PCG64 streams 2/3 for plus/minus; original startup streams 0/1 unchanged",
+            replay="Use forcing_modes.csv order, seed, NumPy version, branch stream and phase_draw_index; phase_raw_sha256 verifies each raw float64 draw",
+            precision="Native-dtype direction and explicit additive update; FP64 contractions over sparse actual coefficients determine alpha/c and diagnostic moments",
+            phase_statistics="Actual rounded before/after field phases, with per-mode cumulative quadratic variation and validity counts in checkpoints",
+            modal_work="Equal-energy template amplitudes with zero net linear overlap prevent multiplicative single-mode condensation while matching exact shell work",
+            inactive_legacy_setting="phase_angle_max applies only to fixed_gain_angle; this model always draws the full circle",
+        )
     return dict(
         raw_direction="u_k=a_k exp(i theta_k), independent theta_k uniform[-pi,pi] before global energy-control sign",
         positive_gain="alpha=<u,u>/<a,a>, c=Re<a,u>/<a,a>; b=sign_plus(c)*expm1(2g)/(|c|+sqrt(c*c+alpha*expm1(2g))); a_new=a+b*u",

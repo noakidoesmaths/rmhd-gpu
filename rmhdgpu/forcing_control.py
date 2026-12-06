@@ -20,6 +20,9 @@ from typing import Any
 import numpy as np
 
 
+RANDOM_INCREMENT_MODELS = frozenset({"random_increment_phase", "orthogonal_template_phase"})
+
+
 def _positive(name: str, value: Any, *, allow_zero: bool = False) -> float:
     if isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} must be a finite number, not bool.")
@@ -42,6 +45,7 @@ class ControlledBranchSettings:
     tau_F: float | None = None
     startup_energy_fraction: float | None = None
     ring_floor_fraction: float | None = None
+    damping_scope: str | None = None
     power_basis: str | None = None
     epsilon: float | None = None
     startup_energy_factor: float | None = None
@@ -51,7 +55,7 @@ class ControlledBranchSettings:
         if self.control not in {"target", "constant_power"}:
             raise ValueError("controlled branch control must be 'target' or 'constant_power'.")
         target_keys = ("target_scope", "target_basis", "target_quantity", "target_value", "tau_F",
-                       "startup_energy_fraction", "ring_floor_fraction")
+                       "startup_energy_fraction", "ring_floor_fraction", "damping_scope")
         power_keys = ("power_basis", "epsilon", "startup_energy_factor")
         for key in power_keys if self.control == "target" else target_keys:
             if getattr(self, key) is not None:
@@ -79,6 +83,11 @@ class ControlledBranchSettings:
                     "ring_floor_fraction", 0.01 if self.ring_floor_fraction is None else self.ring_floor_fraction)
                 if self.ring_floor_fraction >= 1:
                     raise ValueError("ring_floor_fraction must be < 1.")
+            self.damping_scope = "shell" if self.damping_scope is None else self.damping_scope
+            if self.damping_scope not in {"shell", "low_k", "branch"}:
+                raise ValueError("damping_scope must be 'shell', 'low_k' or 'branch'.")
+            if self.target_scope == "shell" and self.damping_scope != "shell":
+                raise ValueError("damping_scope must be 'shell' when target_scope is 'shell'.")
         else:
             if self.power_basis not in {"elsasser", "wave_action"}:
                 raise ValueError("power_basis must be explicitly 'elsasser' or 'wave_action'.")
@@ -138,7 +147,7 @@ class ControlledShellSettings:
             raise ValueError("report_parallel_planes must be bool.")
         if self.min_forced_modes < 8:
             raise ValueError("min_forced_modes must be at least eight.")
-        if self.phase_model not in {"none", "fixed_gain_angle", "random_increment_phase"}:
+        if self.phase_model not in {"none", "fixed_gain_angle", *RANDOM_INCREMENT_MODELS}:
             raise ValueError("Unknown controlled-forcing phase_model.")
         self.phase_angle_max = _positive("phase_angle_max", self.phase_angle_max, allow_zero=True)
         if self.phase_angle_max > 0.5:
@@ -206,7 +215,8 @@ def native_parameters(settings: ControlledBranchSettings, config: Any, *, G: flo
 def control_event_map(settings: ControlledBranchSettings, native: dict[str, float],
                       shell: float, total: float, elapsed: float, *,
                       nonzero_kz: float | None = None,
-                      perpendicular_shell: float | None = None) -> dict[str, float | int]:
+                      perpendicular_shell: float | None = None,
+                      damping_energy: float | None = None) -> dict[str, float | int]:
     """Compute one kick; total includes kz=0, and all energies are native E_f."""
     shell = _positive("runtime shell energy (multiplicative forcing cannot revive an empty shell)", shell)
     total = _positive("runtime branch energy", total)
@@ -214,6 +224,7 @@ def control_event_map(settings: ControlledBranchSettings, native: dict[str, floa
     floor_active = False
     exhausted = False
     requested_work = 0.0
+    work_basis = shell
     if settings.control == "constant_power":
         requested_work = native["epsilon_f"] * elapsed
         ratio = requested_work / shell
@@ -228,16 +239,29 @@ def control_event_map(settings: ControlledBranchSettings, native: dict[str, floa
             controlled = total if settings.target_scope == "branch_total" else shell
         relaxation = -math.expm1(-elapsed / native["tau_F"])
         requested_work = controlled * math.expm1(relaxation * (math.log(native["target_f"]) - math.log(controlled)))
-        desired = shell + requested_work
-        if settings.target_scope != "shell" and requested_work < 0:
-            lower = min(shell, native["floor_f"])
-            floor_active = desired < lower
-            exhausted = floor_active
-            desired = max(desired, lower)
-        if desired <= 0:
-            raise ValueError("Nonpositive desired shell energy after authority guard.")
-        # Difference form preserves small gains even when total >> shell.
-        log_gain = 0.5 * math.log1p((desired - shell) / shell)
+        damping_scope = settings.damping_scope or "shell"
+        if requested_work < 0 and damping_scope != "shell":
+            work_basis = _positive("runtime damping-scope energy", damping_energy)
+            desired = work_basis + requested_work
+            if damping_scope == "low_k":
+                lower = min(work_basis, native["floor_f"])
+                floor_active = desired < lower
+                exhausted = floor_active
+                desired = max(desired, lower)
+            if desired <= 0:
+                raise ValueError("Nonpositive desired damping-scope energy.")
+            log_gain = 0.5 * math.log1p((desired - work_basis) / work_basis)
+        else:
+            desired = shell + requested_work
+            if settings.target_scope != "shell" and requested_work < 0:
+                lower = min(shell, native["floor_f"])
+                floor_active = desired < lower
+                exhausted = floor_active
+                desired = max(desired, lower)
+            if desired <= 0:
+                raise ValueError("Nonpositive desired shell energy after authority guard.")
+            # Difference form preserves small gains even when total >> shell.
+            log_gain = 0.5 * math.log1p((desired - shell) / shell)
     gamma_requested = log_gain / elapsed
     gamma_applied = float(np.clip(gamma_requested, -native["gamma_max"], native["gamma_max"]))
     rate_cap = gamma_applied != gamma_requested
@@ -246,7 +270,7 @@ def control_event_map(settings: ControlledBranchSettings, native: dict[str, floa
         raise ValueError("Forcing kick exceeds representable energy; reduce timestep/control interval.")
     return {"gamma_requested": gamma_requested, "gamma_applied": gamma_applied,
             "log_gain": applied_log_gain, "requested_work_f": requested_work,
-            "work_f": shell * math.expm1(2 * applied_log_gain),
+            "work_f": work_basis * math.expm1(2 * applied_log_gain),
             "floor_active": int(floor_active), "forcing_actuator_exhausted": int(exhausted),
             "rate_cap_active": int(rate_cap), "forcing_controller_limited": int(floor_active or rate_cap)}
 
@@ -301,11 +325,22 @@ class ForcingState:
     weights: Any = field(init=False)
     inv_delta: Any = field(init=False)
     low_mask: Any = field(init=False)
+    damping_low_k_mask: Any = field(init=False)
+    damping_branch_mask: Any = field(init=False)
+    lowk_ix: Any = field(init=False, repr=False)
+    lowk_iy: Any = field(init=False, repr=False)
+    lowk_nx: np.ndarray = field(init=False, repr=False)
+    lowk_ny: np.ndarray = field(init=False, repr=False)
+    lowk_inv_delta: Any = field(init=False, repr=False)
+    lowk_parallel_weights: Any = field(init=False, repr=False)
     templates: dict = field(init=False)
     angles: dict = field(init=False)
     phase_rng: dict = field(init=False, repr=False)
     phase_history: dict = field(init=False, repr=False)
     mode_rows: list = field(init=False)
+    mode_nx: np.ndarray = field(init=False, repr=False)
+    mode_ny: np.ndarray = field(init=False, repr=False)
+    mode_nz: np.ndarray = field(init=False, repr=False)
     mode_count: int = field(init=False)
     normalization: float = field(init=False)
     interval_max: float = field(init=False)
@@ -363,6 +398,9 @@ def configure(control, config: Any, grid: Any, backend: Any, dealias_mask: Any |
     if dealias_mask is not None and not np.all(backend.to_numpy(dealias_mask[ix, iy, iz])):
         raise ValueError("Requested forcing shell/kz is clipped by the dealias mask.")
     control.mode_count = len(ix)
+    control.mode_nx = nx[ix].astype(np.int64, copy=True)
+    control.mode_ny = ny[iy].astype(np.int64, copy=True)
+    control.mode_nz = iz.astype(np.int64, copy=True)
     control.indices = backend.asarray(np.ravel_multi_index((ix, iy, iz), grid.fourier_shape))
     control.k_sigma = backend.asarray(ks[ix, iy], dtype=grid.real_dtype)
     control.normalization = float((grid.Nx * grid.Ny * grid.Nz)**2)
@@ -370,6 +408,17 @@ def configure(control, config: Any, grid: Any, backend: Any, dealias_mask: Any |
     control.weights = backend.asarray(2.0/(4*delta[ix, iy]*control.normalization), dtype=grid.real_dtype)
     control.inv_delta = backend.asarray(np.divide(1.0, delta, out=np.zeros_like(delta), where=delta>0), dtype=grid.real_dtype)
     control.low_mask = backend.asarray((ks > 0) & (ks < s.k_sigma_min))
+    control.damping_low_k_mask = backend.asarray((ks > 0) & (ks <= s.k_sigma_max))
+    control.damping_branch_mask = backend.asarray(ks > 0)
+    lowk_ix, lowk_iy = np.nonzero((ks > 0) & (ks <= s.k_sigma_max))
+    control.lowk_ix = backend.asarray(lowk_ix)
+    control.lowk_iy = backend.asarray(lowk_iy)
+    control.lowk_nx = nx[lowk_ix].astype(np.int64, copy=True)
+    control.lowk_ny = ny[lowk_iy].astype(np.int64, copy=True)
+    control.lowk_inv_delta = backend.asarray(1.0 / delta[lowk_ix, lowk_iy], dtype=grid.real_dtype)
+    lowk_pw = np.full(grid.Nz // 2 + 1, 2.0, dtype=grid.real_dtype)
+    lowk_pw[[0, -1]] = 1.0
+    control.lowk_parallel_weights = backend.asarray(lowk_pw)
     if s.report_parallel_planes or any(getattr(s, b).target_scope == "perpendicular_shell" for b in s.branches):
         control.perpendicular_indices = (backend.asarray(band_ix), backend.asarray(band_iy))
         control.measurement_mask = dealias_mask
@@ -393,7 +442,7 @@ def configure(control, config: Any, grid: Any, backend: Any, dealias_mask: Any |
             energy_weights = 2*abs(template)**2/delta[ix, iy]
             phi -= np.average(phi, weights=energy_weights)
             phi *= s.phase_angle_max / max(abs(phi))
-        if s.phase_model == "random_increment_phase":
+        if s.phase_model in RANDOM_INCREMENT_MODELS:
             from rmhdgpu.forcing_increment import configure as configure_increment
             configure_increment(control, b, streams[index+2])
         control.templates[b] = backend.asarray(template, dtype=grid.complex_dtype)
@@ -466,6 +515,40 @@ def initialize(control, state: Any) -> None:
     control.initialized = True
 
 
+def lowk_peak_mode(control, state: Any, branch: str) -> tuple[float, int, int, int]:
+    """Return `(energy_f, nx, ny, nz)` of the peak mode in `0 < k_sigma <= k_sigma_max` across all `kz`."""
+    xp = control.backend.xp
+    vals = control.equation.forcing_branch_values(control, state, branch, (control.lowk_ix, control.lowk_iy, slice(None)))
+    modal_e = (xp.abs(vals) ** 2) * (
+        control.lowk_inv_delta[:, None] * control.lowk_parallel_weights[None, :] / (4.0 * control.normalization)
+    )
+    flat_idx = control.backend.scalar_to_int(xp.argmax(modal_e))
+    p_idx, iz_idx = divmod(flat_idx, control.grid.Nz // 2 + 1)
+    energy = control.backend.scalar_to_float(modal_e[p_idx, iz_idx])
+    return energy, int(control.lowk_nx[p_idx]), int(control.lowk_ny[p_idx]), int(iz_idx)
+
+
+def apply_negative_gain(control, state: Any, branch: str, log_gain: float) -> None:
+    """Apply a negative-gain damping kick according to the branch's `damping_scope`."""
+    spec = getattr(control.settings, branch)
+    damping_scope = spec.damping_scope or "shell"
+    if damping_scope == "shell":
+        xp = control.backend.xp
+        factor = xp.exp(log_gain * (1 - 1j * xp.tan(control.angles[branch])))
+        control.equation.forcing_apply_gain(control, state, branch, factor)
+        return
+    from rmhdgpu.forcing_fields import standard_apply_damping
+    mask_2d = control.damping_low_k_mask if damping_scope == "low_k" else control.damping_branch_mask
+    standard_apply_damping(
+        control,
+        state,
+        branch,
+        math.exp(log_gain),
+        mask_2d,
+        nonzero_kz=(spec.target_scope == "branch_nonzero_kz"),
+    )
+
+
 def advance(control, state: Any, dt: float, time: float, *, final: bool = False) -> list[dict[str, Any]]:
     """Consume one completed PDE step, optionally flushing at its final endpoint."""
     if not control.initialized:
@@ -481,33 +564,56 @@ def advance(control, state: Any, dt: float, time: float, *, final: bool = False)
     report_perpendicular = control.settings.report_parallel_planes or any(getattr(control.settings, b).target_scope == "perpendicular_shell"
                                for b in control.settings.branches)
     for b in control.settings.branches:
+        spec = getattr(control.settings, b)
+        damping_scope = spec.damping_scope or "shell"
         density = shell_density(control, state, b)
         shell = control.backend.scalar_to_float(control.backend.xp.sum(density))
+        lowk_max_energy, lowk_max_nx, lowk_max_ny, lowk_max_nz = lowk_peak_mode(control, state, b)
         energy_density, nonzero, perpendicular = _energy_measurement(control, state, b)
         total = control.backend.scalar_to_float(control.backend.xp.sum(energy_density))
-        event = control_event_map(getattr(control.settings, b), control.native[b], shell, total, h,
-                                  nonzero_kz=nonzero, perpendicular_shell=perpendicular)
+        damp_energy = None
+        if spec.control == "target" and damping_scope != "shell":
+            if damping_scope == "branch":
+                damp_energy = nonzero if spec.target_scope == "branch_nonzero_kz" else total
+            else:
+                damp_density = (
+                    perpendicular_energy(control, state, b, nonzero_kz=True)
+                    if spec.target_scope == "branch_nonzero_kz"
+                    else energy_density
+                )
+                damp_energy = control.backend.scalar_to_float(
+                    control.backend.xp.sum(damp_density * control.damping_low_k_mask)
+                )
+        event = control_event_map(spec, control.native[b], shell, total, h,
+                                  nonzero_kz=nonzero, perpendicular_shell=perpendicular,
+                                  damping_energy=damp_energy)
         if control.settings.report_parallel_planes and perpendicular is None:
             # Reporting cannot change which energy the controller measures.
             perpendicular = perpendicular_shell_energy(control, state, b)
-        if control.settings.phase_model == "random_increment_phase":
+        wide_damping = event["log_gain"] < 0 and damping_scope != "shell"
+        if control.settings.phase_model in RANDOM_INCREMENT_MODELS:
             from rmhdgpu.forcing_increment import apply as apply_increment
             before = control.equation.forcing_branch_values(control, state, b, control.indices).copy()
             event.update(apply_increment(control, state, b, event, before))
         else:
             # Preserve the original models' arithmetic and reduction paths.
-            factor = control.backend.xp.exp(event["log_gain"]*(1-1j*control.backend.xp.tan(control.angles[b])))
             before = control.equation.forcing_branch_values(control, state, b, control.indices).copy() if control.diagnostic_hook is not None else None
-            control.equation.forcing_apply_gain(control, state, b, factor)
+            if wide_damping:
+                apply_negative_gain(control, state, b, event["log_gain"])
+            else:
+                factor = control.backend.xp.exp(event["log_gain"]*(1-1j*control.backend.xp.tan(control.angles[b])))
+                control.equation.forcing_apply_gain(control, state, b, factor)
         if control.diagnostic_hook is not None:
             opposite = "minus" if b == "plus" else "plus"
             event.update(control.diagnostic_hook(branch=b, indices=control.indices, before=before,
                 after=control.equation.forcing_branch_values(control, state, b, control.indices),
                 opposite=control.equation.forcing_branch_values(control, state, opposite, control.indices), time=time))
         post = shell_energy(control, state, b)
-        work = post-shell
+        work = (branch_energy(control, state, b) - total) if wide_damping else (post - shell)
         control.cumulative_work[b] += work
         kf = control.backend.scalar_to_float(control.backend.xp.sum(density*control.k_sigma)) / shell
+        max_index = control.backend.scalar_to_int(control.backend.xp.argmax(density))
+        max_energy = control.backend.scalar_to_float(density[max_index])
         event.update({"time": float(time), "interval": h, "branch": b, "event": control.event_count+1,
                       "shell_pre_f": shell, "shell_post_f": post, "total_pre_f": total, "total_post_f": total+work,
                       "work_f_formula": event["work_f"], "work_f": work, "work_z": work/control.g2[b],
@@ -515,9 +621,16 @@ def advance(control, state: Any, dt: float, time: float, *, final: bool = False)
                       "startup_work_f": control.startup_work[b], "startup_work_z": control.startup_work[b]/control.g2[b],
                       "log_gain_exceeded": int(abs(event["log_gain"]) > control.settings.log_gain_warn),
                       "k_f": kf, "mode_count": control.mode_count,
-                      "modal_max_mean": control.backend.scalar_to_float(control.backend.xp.max(density))*control.mode_count/shell,
-                      "modal_max_energy_f": control.backend.scalar_to_float(control.backend.xp.max(density)),
+                      "modal_max_mean": max_energy*control.mode_count/shell,
+                      "modal_max_energy_f": max_energy,
                       "modal_mean_energy_f": shell/control.mode_count,
+                      "modal_max_nx": int(control.mode_nx[max_index]),
+                      "modal_max_ny": int(control.mode_ny[max_index]),
+                      "modal_max_nz": int(control.mode_nz[max_index]),
+                      "lowk_max_energy_f": lowk_max_energy,
+                      "lowk_max_nx": lowk_max_nx,
+                      "lowk_max_ny": lowk_max_ny,
+                      "lowk_max_nz": lowk_max_nz,
                       "shell_fraction": post/(total+work), "shell_fraction_warning": int(post/(total+work)<0.05)})
         energy_keys = ["shell_pre", "shell_post", "total_pre", "total_post"]
         if report_nonzero:
@@ -527,8 +640,12 @@ def advance(control, state: Any, dt: float, time: float, *, final: bool = False)
                          nonzero_kz_post_f=None if nonzero is None else nonzero+work)
             energy_keys += ["nonzero_kz_pre", "nonzero_kz_post"]
         if report_perpendicular:
+            perp_post = (
+                None if perpendicular is None else
+                (perpendicular_shell_energy(control, state, b) if wide_damping else perpendicular + work)
+            )
             event.update(perpendicular_shell_pre_f=perpendicular,
-                         perpendicular_shell_post_f=None if perpendicular is None else perpendicular+work)
+                         perpendicular_shell_post_f=perp_post)
             energy_keys += ["perpendicular_shell_pre", "perpendicular_shell_post"]
         for key in energy_keys:
             if event[f"{key}_f"] is None:
@@ -544,6 +661,7 @@ def advance(control, state: Any, dt: float, time: float, *, final: bool = False)
         event["input_basis"] = spec.target_basis if spec.control == "target" else spec.power_basis
         event["input_quantity"] = spec.target_quantity if spec.control == "target" else "power"
         event["target_scope"] = spec.target_scope or "not_applicable"
+        event["damping_scope"] = spec.damping_scope or "not_applicable"
         control.last_events.append(event)
         control.last_by_branch[b] = event
         max_gamma = max(max_gamma, abs(event["gamma_applied"]))
@@ -608,8 +726,12 @@ def diagnostics(control, state: Any) -> dict[str, float | int]:
                        prefix+"k_f": kf, prefix+"mode_count": control.mode_count,
                        prefix+"target_f": control.native[b]["target_f"], prefix+"epsilon_f": control.native[b]["epsilon_f"]})
         for key in ("gamma_requested", "gamma_applied", "log_gain", "floor_active", "rate_cap_active",
-                    "forcing_actuator_exhausted", "forcing_controller_limited", "log_gain_exceeded", "modal_max_mean"):
+                    "forcing_actuator_exhausted", "forcing_controller_limited", "log_gain_exceeded",
+                    "modal_max_mean", "lowk_max_energy_f"):
             result[prefix+key] = control.last_by_branch.get(b, {}).get(key, 0.0)
+        for key in ("modal_max_nx", "modal_max_ny", "modal_max_nz",
+                    "lowk_max_nx", "lowk_max_ny", "lowk_max_nz"):
+            result[prefix+key] = int(control.last_by_branch.get(b, {}).get(key, 0))
         result[prefix+"target_rms_z"] = 2*math.sqrt(control.native[b]["target_f"]/control.g2[b])
         result[prefix+"epsilon_z"] = control.native[b]["epsilon_f"]/control.g2[b]
     for b in ("plus", "minus"):
@@ -651,9 +773,9 @@ def write_metadata(control, output_dir: str | Path) -> None:
                                          ("minus" if b == "plus" else "plus") for b in ("plus", "minus")},
                     "interpretation": "driving-scale proxy, not a measured decorrelation time; alignment omitted",
                     "empty_branches": "an empty opposite branch gives infinite tau_nl; an empty reference shell gives NaN"}}
-    if control.settings.phase_model == "random_increment_phase":
+    if control.settings.phase_model in RANDOM_INCREMENT_MODELS:
         from rmhdgpu.forcing_increment import metadata as increment_metadata
-        metadata["random_increment_phase"] = increment_metadata()
+        metadata[control.settings.phase_model] = increment_metadata(control.settings.phase_model)
     if control.settings.kz_indices is not None or control.settings.report_parallel_planes:
         from rmhdgpu.forcing_planes import metadata as plane_metadata
         metadata["parallel_actuator"] = plane_metadata(control)
@@ -667,7 +789,7 @@ HISTORY_FIELDS = ("initialized", "elapsed", "interval_target", "interval_max", "
 def forcing_history(control):
     """JSON-compatible continuation history; templates/angles remain arrays."""
     saved = {key: getattr(control, key) for key in HISTORY_FIELDS}
-    if control.settings.phase_model == "random_increment_phase":
+    if control.settings.phase_model in RANDOM_INCREMENT_MODELS:
         from rmhdgpu.forcing_increment import history as increment_history
         saved.update(increment_history(control))
     return saved
@@ -675,7 +797,7 @@ def forcing_history(control):
 
 def restore_forcing_history(control, history):
     """Restore an already validated continuation without another startup kick."""
-    if control.settings.phase_model == "random_increment_phase":
+    if control.settings.phase_model in RANDOM_INCREMENT_MODELS:
         from rmhdgpu.forcing_increment import restore as restore_increment
         restore_increment(control, history)
     for key in HISTORY_FIELDS:

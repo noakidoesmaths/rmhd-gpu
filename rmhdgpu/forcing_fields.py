@@ -93,6 +93,39 @@ def standard_apply_gain(control, state, branch, factor):
     _add_vorticity_increment(control, state, branch, (factor - 1) * before)
 
 
+def standard_apply_damping(control, state, branch, factor, mask_2d, *, nonzero_kz: bool = False):
+    """Multiply one Elsasser branch by real scalar `factor` on `mask_2d` across kz.
+
+    Used by `damping_scope = "low_k"` / `"branch"` on negative-gain (overshoot)
+    events. Preserves the opposite Elsasser branch and non-Alfvenic fields,
+    leaves k_perp = 0 untouched, and operates one 2D `(Nx, Ny)` plane at a time
+    so GPU memory overhead stays minimal.
+    """
+    xp = control.backend.xp
+    velocity_name = control.fields["velocity"]
+    magnetic_name = control.fields["magnetic"]
+    vel_arr = state[velocity_name]
+    mag_arr = state[magnetic_name]
+    k2 = control.grid.kperp2[..., 0]
+    safe_k2 = xp.where(k2 > 0, k2, 1.0)
+    inv_k2 = xp.where(k2 > 0, 1.0 / safe_k2, 0.0).astype(control.grid.real_dtype, copy=False)
+    scale = control.backend.asarray(float(factor) - 1.0, dtype=control.grid.real_dtype)
+    mask_real = (mask_2d & (k2 > 0)).astype(control.grid.real_dtype, copy=False)
+    psi_sign = 0.5 if branch == "plus" else -0.5
+    start_iz = 1 if nonzero_kz else 0
+    for iz in range(start_iz, control.grid.Nz // 2 + 1):
+        vel_plane = vel_arr[:, :, iz]
+        mag_plane = mag_arr[:, :, iz]
+        omega_plane = -k2 * vel_plane if velocity_name == "phi" else vel_plane
+        w_branch = omega_plane + k2 * mag_plane if branch == "plus" else omega_plane - k2 * mag_plane
+        inc = scale * mask_real * w_branch
+        mag_plane[...] += (psi_sign * inv_k2) * inc
+        if velocity_name == "phi":
+            vel_plane[...] += (-0.5 * inv_k2) * inc
+        else:
+            vel_plane[...] += 0.5 * inc
+
+
 def standard_seed_branch(control, state, branch, values):
     before = standard_branch_values(control, state, branch, control.indices)
     _add_vorticity_increment(control, state, branch, values - before)

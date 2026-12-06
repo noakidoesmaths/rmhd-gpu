@@ -475,6 +475,25 @@ only controls `fixed_gain_angle`; random-increment phases always span the full
 circle. The global energy-control sign means the final applied increments are
 not unconditioned independent uniform phases.
 
+`orthogonal_template_phase` uses the same controller and RNG draw schedule, but
+builds positive-gain increments from the equal-energy shell template
+(`|T_k| exp(i theta_k)`) and projects out the real energy-inner-product
+component along the current shell field (`Re<a, u_orth> = 0`). Removing the
+multiplicative amplitude scaling and linear cross-term sign bias prevents
+single-mode condensation inside the forced shell while matching the exact
+requested shell work. Use `python vis/plot_forcing_modes.py RUN_DIRECTORY` to
+inspect `modal_max_mean` and the winning mode `(modal_max_nx, modal_max_ny,
+modal_max_nz)` over time.
+
+Under `[forcing.controlled_shell.<branch>]` (when `control = "target"`),
+`damping_scope` controls which modes are damped on overshoot (`g < 0`) events:
+`"shell"` (default, only the forced ring), `"low_k"` (all modes with
+`0 < k_sigma <= k_sigma_max` across `k_z`, leaving the high-`k` inertial range
+untouched — useful for unstably stratified `K_rho0 < 0` runs where convection
+grows energy at `k_perp = 1`), or `"branch"` (uniform multiplicative damping
+across all modes of the controlled branch). Positive kicks always act on the
+forced shell only.
+
 The seed determines independent startup and phase streams. Every actual forcing
 event consumes one phase draw per mode, including damping and zero-gain events;
 pending intervals consume none. Event CSVs record draw hashes, phase statistics,
