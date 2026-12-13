@@ -40,7 +40,8 @@ import numpy as np
 
 from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot
 from vis.run_quantities import (
-    AMPLITUDE_LABELS, FIELDS, default_output_dir, load_run, resolve_run_dirs, run_window, write_summary_csv,
+    AMPLITUDE_LABELS, DEFAULT_LPERP_MODE, FIELDS, LPERP_LABELS, add_lperp_arg,
+    default_output_dir, load_run, resolve_run_dirs, run_window, write_summary_csv,
 )
 
 DRIVE_LABELS = {"drho": r"F_\rho", "du_par": r"F_u", "db_par": r"F_b"}
@@ -48,9 +49,9 @@ MEASURED_LABEL = "measured rms"
 SLAVED_LABEL = "slaved estimate (Eq. 47)"
 
 
-def read_run(run_dir, fields, *, tmin=None, tmax=None, tail_fraction=0.4):
+def read_run(run_dir, fields, *, tmin=None, tmax=None, tail_fraction=0.4, lperp_mode=DEFAULT_LPERP_MODE):
     """Each field's drive, window-mean normalised rms and window-mean slaved estimate for one run."""
-    run = load_run(run_dir, fields)
+    run = load_run(run_dir, fields, lperp_mode=lperp_mode)
     window = run_window(run, tmin=tmin, tmax=tmax, tail_fraction=tail_fraction)
     points = []
     for name in fields:
@@ -65,6 +66,7 @@ def read_run(run_dir, fields, *, tmin=None, tmax=None, tail_fraction=0.4):
             print(f"{run.run_dir.name}: no finite slaved {name} estimate in the window; omitted.")
         points.append({
             "run_dir": str(run.run_dir),
+            "lperp_mode": lperp_mode,
             "field": name,
             "forcing": run.drives[name],
             "saturated_rms": float(rms.mean()),
@@ -76,9 +78,9 @@ def read_run(run_dir, fields, *, tmin=None, tmax=None, tail_fraction=0.4):
     return points
 
 
-def read_zminus_run(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4):
+def read_zminus_run(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4, lperp_mode=DEFAULT_LPERP_MODE):
     """Window means of the measured z-/z+ and its Eq. (73) estimate, over the same window as read_run."""
-    run = load_run(run_dir, fields=())
+    run = load_run(run_dir, fields=(), lperp_mode=lperp_mode)
     window = run_window(run, tmin=tmin, tmax=tmax, tail_fraction=tail_fraction)
     measured = run.z_ratio[window]
     predicted = run.z_ratio_predicted[window]
@@ -87,6 +89,7 @@ def read_zminus_run(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4):
         print(f"{run.run_dir.name}: invalid or missing ratio samples; omitted from the zminus plot.")
     return {
         "run_dir": str(run.run_dir),
+        "lperp_mode": lperp_mode,
         "measured_ratio": float(measured.mean()) if usable else float("nan"),
         "predicted_ratio": float(predicted.mean()) if usable else float("nan"),
         "t_start": float(run.times[window][0]),
@@ -122,13 +125,14 @@ def main(argv=None):
     parser.add_argument("--tmax", type=float, help="End of the averaging window; default: end of the run.")
     parser.add_argument("--tail-fraction", type=float, default=0.4,
                         help="Without --tmin, average this final fraction of each run; default 0.4.")
+    add_lperp_arg(parser)
     parser.add_argument("--output", type=Path,
                         help="Base image path; each figure adds _<field> to its name and the CSV takes its "
                              ".csv suffix. Default: slaved_gradient_scan.png in the folder holding the runs.")
     parser.add_argument("--show", action="store_true", help="Show each figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    window_args = dict(tmin=args.tmin, tmax=args.tmax, tail_fraction=args.tail_fraction)
+    window_args = dict(tmin=args.tmin, tmax=args.tmax, tail_fraction=args.tail_fraction, lperp_mode=args.lperp_mode)
     points, zminus_points = [], []
     try:
         run_dirs = resolve_run_dirs(args.paths)
@@ -181,7 +185,7 @@ def main(argv=None):
             ax.text(0.5, 0.5, "No points with positive |F| and rms", transform=ax.transAxes, ha="center", va="center")
         ax.set(xlabel=rf"$\log_{{10}} |{DRIVE_LABELS[name]}|$",
                ylabel=rf"$\log_{{10}}\langle\mathrm{{rms}}({AMPLITUDE_LABELS[name]})\rangle_t$", title=title)
-        fig.suptitle(f"Saturated {LABELS[name]} against its drive{scanned}")
+        fig.suptitle(f"Saturated {LABELS[name]} against its drive{scanned}  (${LPERP_LABELS[args.lperp_mode]}$)")
         outputs.append(output.with_name(f"{output.stem}_{name}{output.suffix}"))
         finalize_figure(fig, output_path=outputs[-1], show=args.show, plt=plt)
 
@@ -215,7 +219,7 @@ def main(argv=None):
         ax.grid(which="both")
         ax.set(xlabel=r"estimate $\langle\ell_\perp |g|\,\mathrm{rms}(\delta\rho/\rho_0)/(z^+_{\rm rms})^2\rangle_t$",
                ylabel=r"measured $\langle z^-_{\rm rms}/z^+_{\rm rms}\rangle_t$", title=window_text)
-        fig.suptitle(f"Reflected wave $z^-/z^+$ against Eq. (73){scanned}")
+        fig.suptitle(f"Reflected wave $z^-/z^+$ against Eq. (73){scanned}  (${LPERP_LABELS[args.lperp_mode]}$)")
         outputs.append(zminus_output)
         finalize_figure(fig, output_path=zminus_output, show=args.show, plt=plt)
     return outputs

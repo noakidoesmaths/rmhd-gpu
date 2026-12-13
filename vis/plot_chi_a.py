@@ -23,15 +23,19 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vis._matplotlib import finalize_figure, import_pyplot, run_name
-from vis.run_quantities import default_output_dir, elsasser_rms, read_columns, resolve_run_dirs, turbulence_strength
+from vis.run_quantities import (
+    KPERP_LABELS, LPERP_LABELS, add_lperp_arg, default_output_dir, elsasser_rms,
+    read_columns, resolve_lperp, resolve_run_dirs, turbulence_strength,
+)
 
-NEEDED_COLUMNS = ["time", "w_plus", "k_perp_plus", "k_prl_plus", "vA"]
+BASE_NEEDED_COLUMNS = ["time", "w_plus", "k_prl_plus", "vA"]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dirs", nargs="+", help="Run directories (quoted wildcards are fine).")
     parser.add_argument("--log", action="store_true", help="Use log y axes.")
+    add_lperp_arg(parser)
     parser.add_argument("--output", type=Path,
                         help="Image path; default: chi_a.png in the run directory, or in the folder holding the runs.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
@@ -49,24 +53,30 @@ def main(argv=None):
 
     # Label runs by name, or by parent/name when they come from different folders.
     same_parent = len({run_dir.parent for run_dir in run_dirs}) == 1
+    needed = BASE_NEEDED_COLUMNS + (["k_perp_plus"] if args.lperp_mode == "mean" else [])
     for run_dir in run_dirs:
         columns = read_columns(run_dir / "scalar_diagnostics.csv")
-        missing = [name for name in NEEDED_COLUMNS if name not in columns]
+        missing = [name for name in needed if name not in columns]
         if missing:
             raise SystemExit(f"{run_dir} is missing columns {missing}; chi_A cannot be computed for this run.")
+        try:
+            _, k_perp = resolve_lperp(columns, run_dir, mode=args.lperp_mode, branch="plus")
+        except ValueError as error:
+            raise SystemExit(f"{run_dir}: {error}") from None
         time = columns["time"]
         z_plus = elsasser_rms(columns["w_plus"])
-        chi_a = turbulence_strength(z_plus, columns["k_perp_plus"], columns["k_prl_plus"], columns["vA"])
+        chi_a = turbulence_strength(z_plus, k_perp, columns["k_prl_plus"], columns["vA"])
         label = run_dir.name if same_parent else run_name(run_dir)
         ax_chi.plot(time, chi_a, label=label)
         ax_z.plot(time, z_plus / columns["vA"], label=label)
-        ax_kperp.plot(time, columns["k_perp_plus"], label=label)
+        ax_kperp.plot(time, k_perp, label=label)
         ax_kprl.plot(time, columns["k_prl_plus"], label=label)
 
+    k_label = KPERP_LABELS[args.lperp_mode]
     ax_chi.axhline(1.0, color="0.5", ls=":", lw=1.0, label=r"$\chi_A = 1$ (critical balance)")
-    ax_chi.set(ylabel=r"$\chi_A$", title=r"$\chi_A = z^+_{\rm rms}\langle k_\perp\rangle / (v_A \langle k_\parallel\rangle)$")
+    ax_chi.set(ylabel=r"$\chi_A$", title=rf"$\chi_A = z^+_{{\rm rms}}\,{k_label} / (v_A \langle k_\parallel\rangle)$")
     ax_z.set(ylabel=r"$z^+_{\rm rms} / v_A$", title=r"$z^+$ amplitude")
-    ax_kperp.set(xlabel="time", ylabel=r"$\langle k_\perp\rangle^+$ ($2\pi/L$)", title="Perpendicular wavenumber")
+    ax_kperp.set(xlabel="time", ylabel=rf"${k_label}$ of $z^+$ ($2\pi/L$)", title="Perpendicular wavenumber")
     ax_kprl.set(xlabel="time", ylabel=r"$\langle k_\parallel\rangle^+$ ($2\pi/L$)", title="Parallel wavenumber")
     if args.log:
         for ax in axes.flat:
@@ -76,10 +86,11 @@ def main(argv=None):
     else:  # many runs: keep the legend off the data
         fig.legend(*ax_chi.get_legend_handles_labels(), loc="outside right center")
 
+    l_label = LPERP_LABELS[args.lperp_mode]
     if len(run_dirs) == 1:
-        fig.suptitle(rf"{run_name(run_dirs[0])}: turbulence strength $\chi_A$ and its factors")
+        fig.suptitle(rf"{run_name(run_dirs[0])}: turbulence strength $\chi_A$ and its factors  (${l_label}$)")
     else:
-        fig.suptitle(r"Turbulence strength $\chi_A$ and its factors")
+        fig.suptitle(rf"Turbulence strength $\chi_A$ and its factors  (${l_label}$)")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

@@ -54,9 +54,15 @@ CHANNEL_SCALAR_DIAGNOSTIC_INFO = {
     "w_minus": "Elsasser energy W- = <|z-|^2>/4 of z- = u_perp + b_perp, the reflected wave.",
     "k_perp_plus": (
         "Mean k_perp of z+, int k_perp E+ dk_perp / int E+ dk_perp, summed exactly over every mode "
-        "(no shell binning); the outer scale is l_perp = 1/k_perp_plus. Called w_plus_kperp before 2026-10-08."
+        "(no shell binning); gives the mean-wavenumber outer scale l_perp = 1/k_perp_plus. "
+        "Called w_plus_kperp before 2026-10-08."
     ),
     "k_perp_minus": "Mean k_perp of z-, as k_perp_plus. Called w_minus_kperp before 2026-10-08.",
+    "l_perp_plus": (
+        "Integral perpendicular scale of z+, int (1/k_perp) E+ dk_perp / int E+ dk_perp, summed "
+        "exactly over every mode (no shell binning). Converges with resolution unlike 1/k_perp_plus."
+    ),
+    "l_perp_minus": "Integral perpendicular scale of z-, as l_perp_plus.",
     "k_prl_plus": (
         "Mean |k_par| of z+, int |k_par| E+ dk_par / int E+ dk_par; chi_A = z+_rms k_perp_plus / (vA k_prl_plus). "
         "Called w_plus_kprl before 2026-10-08."
@@ -171,6 +177,25 @@ def elsasser_kperp_mean(f_hat: Any, grid: Any, backend: Any) -> float:
     if not W > 0.0:
         return 0.0
     return modal_average(backend.xp.sqrt(grid.kperp2) * E_k, grid, backend) / W
+
+
+def elsasser_lperp_integral(f_hat: Any, grid: Any, backend: Any) -> float:
+    """Return the energy-weighted perpendicular integral scale of `z = zhat x grad_perp(f)`:
+
+        l_perp = sum_k (1/|k_perp|) E_k / sum_k E_k,    E_k = k_perp^2 |f_k|^2 / 4
+
+    Because `(1/|k_perp|) E_k = |k_perp| |f_k|^2 / 4`, the k_perp = 0 mode
+    contributes zero without any division by zero. Unlike `1/<k_perp>`, this
+    outer-scale measure is dominated by the energy-containing eddies and
+    converges as the inertial range widens with resolution. An empty field
+    returns 0.
+    """
+
+    abs_f2 = backend.xp.abs(f_hat) ** 2
+    W = modal_average(0.25 * grid.kperp2 * abs_f2, grid, backend)
+    if not W > 0.0:
+        return 0.0
+    return modal_average(0.25 * backend.xp.sqrt(grid.kperp2) * abs_f2, grid, backend) / W
 
 
 def elsasser_kprl_mean(f_hat: Any, grid: Any, backend: Any) -> float:
@@ -542,6 +567,8 @@ def channel_scalar_diagnostics(
         "w_minus": elsasser_energy(z_minus_hat, grid, backend),
         "k_perp_plus": elsasser_kperp_mean(z_plus_hat, grid, backend),
         "k_perp_minus": elsasser_kperp_mean(z_minus_hat, grid, backend),
+        "l_perp_plus": elsasser_lperp_integral(z_plus_hat, grid, backend),
+        "l_perp_minus": elsasser_lperp_integral(z_minus_hat, grid, backend),
         "k_prl_plus": elsasser_kprl_mean(z_plus_hat, grid, backend),
         "k_prl_minus": elsasser_kprl_mean(z_minus_hat, grid, backend),
         "k_prl_rms_plus": elsasser_kprl_rms(z_plus_hat, grid, backend),

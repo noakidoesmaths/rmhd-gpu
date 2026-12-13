@@ -39,7 +39,10 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import column, elsasser_rms, load_parameters, read_columns, safe_divide, time_window
+from vis.run_quantities import (
+    LPERP_LABELS, add_lperp_arg, column, elsasser_rms, load_parameters,
+    read_columns, resolve_lperp, safe_divide, time_window,
+)
 
 
 def main(argv=None):
@@ -48,6 +51,7 @@ def main(argv=None):
     parser.add_argument("--tmin", type=float, help="Start of the averaging window; default: last 40%% of the run.")
     parser.add_argument("--tmax", type=float, help="End of the averaging window; default: end of the run.")
     parser.add_argument("--smooth", type=float, default=5.0, help="Running-mean width (time units) for the time panels.")
+    add_lperp_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/buoyancy_mechanism.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
@@ -68,7 +72,10 @@ def main(argv=None):
     V_minus = -c["q_ccr_source"] / p.g  # <drho z-_x>/2
     z_plus = elsasser_rms(c["w_plus"])
     z_minus = elsasser_rms(c["w_minus"])
-    l_perp = safe_divide(1.0, c["k_perp_plus"])
+    try:
+        l_perp, _ = resolve_lperp(c, run_dir, mode=args.lperp_mode, branch="plus")
+    except ValueError as error:
+        raise SystemExit(f"{run_dir}: {error}") from None
     N = np.sqrt(p.N_sq) if p.N_sq > 0 else np.nan
     # rms(u_x) ~ u_perp_rms * rms(z+_x)/rms(|z+|), since u is mostly z+/2 here.
     corr = safe_divide(c["V_rho_x"], c["drho_rms"] * c["u_perp_rms"] * c["w_plus_align"])
@@ -190,7 +197,7 @@ def main(argv=None):
     for ax in (ax_flux, ax_power):
         ax.axvspan(t0, t1, color="0.9", zorder=0)
 
-    fig.suptitle(f"{run_name(run_dir)}: buoyancy mechanism")
+    fig.suptitle(f"{run_name(run_dir)}: buoyancy mechanism  (${LPERP_LABELS[args.lperp_mode]}$)")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

@@ -15,8 +15,10 @@ scale is taken from z+:
 
     z±_rms    = 2 sqrt(W±)                  the solver saves W± = <|z±|^2>/4
     z+_x      = rms(z+_x) = w_plus_align z+_rms,   the part of z+ along the gradient x
-    l_perp    = 1 / k_perp_plus
-    chi_A     = z+_rms k_perp_plus / (vA k_prl_plus)
+    l_perp    = 1 / k_perp_plus  (mode="mean", default),
+                <1/k_perp>       (mode="integral", from l_perp_plus or spectra.csv fallback), or
+                1 / k_f          (mode="forcing", from forcing_plus_k_f)
+    chi_A     = z+_rms / (l_perp vA k_prl_plus)
 
 The closure (slaving) estimates. A fluid element moves a distance
 xi_x ~ (l_perp/z+_rms) z+_x along the background gradient in one eddy time,
@@ -75,6 +77,27 @@ from rmhdgpu.equations.rmhd_by_nokia_rho import derived_parameters
 
 
 FIELDS = ("drho", "du_par", "db_par")
+
+# Outer-scale definitions supported across vis/ scripts. Change DEFAULT_LPERP_MODE
+# here to flip every vis/ script at once (e.g. in Spyder); --lperp overrides it on CLI.
+LPERP_MODES = ("mean", "integral", "forcing")
+DEFAULT_LPERP_MODE = "mean"
+
+LPERP_LABELS = {
+    "mean": r"\ell_\perp = 1/\langle k_\perp\rangle",
+    "integral": r"\ell_\perp = \langle 1/k_\perp\rangle",
+    "forcing": r"\ell_\perp = 1/k_f",
+}
+LPERP_PLAIN_LABELS = {
+    "mean": "1/<k_perp>",
+    "integral": "<1/k_perp>",
+    "forcing": "1/k_f",
+}
+KPERP_LABELS = {
+    "mean": r"\langle k_\perp\rangle",
+    "integral": r"\langle 1/k_\perp\rangle^{-1}",
+    "forcing": r"k_f",
+}
 
 # The compressive fields in the normalised units of `slaved_field_units`, as
 # mathtext without the $ signs (for axis labels such as rms(...)). Colours and
@@ -156,6 +179,99 @@ def safe_divide(numerator, denominator):
     return np.divide(numerator, denominator, out=out, where=denominator > 0.0)
 
 
+def _integral_lperp_from_spectra(run_dir, times, branch="plus"):
+    """Approximate <1/k_perp> from shell-binned spectra.csv, interpolated onto `times`.
+
+    Used as a fallback when an older run's scalar_diagnostics.csv predates the
+    exact modal `l_perp_plus` / `l_perp_minus` columns. Returns None if no
+    usable `z_<branch>` spectra exist.
+    """
+    if run_dir is None:
+        return None
+    spectra_path = Path(run_dir) / "spectra.csv"
+    if not spectra_path.is_file():
+        return None
+    quantity = f"z_{branch}"
+    inv_weighted, energy_sum = {}, {}
+    with spectra_path.open("r", encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            if row.get("quantity") != quantity:
+                continue
+            k = float(row["kperp"])
+            if not k > 0.0:
+                continue
+            val = float(row["value"])
+            t = float(row["time"])
+            energy_sum[t] = energy_sum.get(t, 0.0) + val
+            inv_weighted[t] = inv_weighted.get(t, 0.0) + val / k
+    if not energy_sum:
+        return None
+    spec_times = np.array(sorted(energy_sum), dtype=float)
+    spec_lperp = np.array(
+        [inv_weighted[t] / energy_sum[t] if energy_sum[t] > 0.0 else np.nan for t in spec_times],
+        dtype=float,
+    )
+    finite = np.isfinite(spec_lperp) & (spec_lperp > 0.0)
+    if not np.any(finite):
+        return np.full(len(times), np.nan)
+    return np.interp(np.asarray(times, dtype=float), spec_times[finite], spec_lperp[finite])
+
+
+def resolve_lperp(columns, run_dir=None, *, mode=DEFAULT_LPERP_MODE, branch="plus"):
+    """Return `(l_perp, k_perp_eff)` for the chosen outer-scale definition.
+
+    Modes:
+      - "mean":     k_perp_eff = k_perp_<branch>, l_perp = 1 / k_perp_eff
+      - "integral": l_perp = l_perp_<branch> (or <1/k_perp> from spectra.csv for older runs),
+                    k_perp_eff = 1 / l_perp
+      - "forcing":  k_perp_eff = forcing_<branch>_k_f (forced runs only), l_perp = 1 / k_perp_eff
+    """
+    if mode not in LPERP_MODES:
+        raise ValueError(f"Unknown lperp mode {mode!r}; expected one of {LPERP_MODES}.")
+    if mode == "mean":
+        k_perp = column(columns, f"k_perp_{branch}")
+        return safe_divide(1.0, k_perp), k_perp
+    if mode == "integral":
+        col_name = f"l_perp_{branch}"
+        if col_name in columns:
+            raw = np.asarray(columns[col_name], dtype=float)
+            l_perp = np.where(raw > 0.0, raw, np.nan)
+        else:
+            l_perp = _integral_lperp_from_spectra(run_dir, columns["time"], branch=branch)
+            if l_perp is None:
+                raise ValueError(
+                    f"lperp='integral' needs '{col_name}' in scalar_diagnostics.csv "
+                    f"or 'z_{branch}' rows in spectra.csv."
+                )
+        return l_perp, safe_divide(1.0, l_perp)
+    # mode == "forcing"
+    col_name = f"forcing_{branch}_k_f"
+    if col_name not in columns:
+        raise ValueError(
+            f"lperp='forcing' needs '{col_name}' in scalar_diagnostics.csv "
+            f"(not available for unforced runs)."
+        )
+    k_perp = np.asarray(columns[col_name], dtype=float)
+    if not np.any(np.isfinite(k_perp) & (k_perp > 0.0)):
+        raise ValueError(f"lperp='forcing' found no positive values in '{col_name}'.")
+    return safe_divide(1.0, k_perp), k_perp
+
+
+def add_lperp_arg(parser):
+    """Add the shared --lperp CLI option to a vis/ script's ArgumentParser."""
+    parser.add_argument(
+        "--lperp",
+        dest="lperp_mode",
+        choices=LPERP_MODES,
+        default=DEFAULT_LPERP_MODE,
+        help=(
+            "Perpendicular outer-scale definition: 'mean' (1/<k_perp>, default), "
+            "'integral' (<1/k_perp>, from l_perp_plus or spectra.csv fallback), "
+            "or 'forcing' (1/k_f, forced runs only)."
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Formulas
 # ---------------------------------------------------------------------------
@@ -213,9 +329,9 @@ class Run:
     z_plus_x: np.ndarray  # rms(z+_x)
     u_perp: np.ndarray  # rms(delta u_perp)
     b_perp: np.ndarray  # rms(delta B_perp/sqrt(4 pi rho_0)), Alfven units
-    k_perp: np.ndarray  # k_perp_plus
+    k_perp: np.ndarray  # effective k_perp = 1 / l_perp for the chosen lperp_mode
     k_prl: np.ndarray  # k_prl_plus
-    l_perp: np.ndarray  # 1 / k_perp_plus
+    l_perp: np.ndarray  # chosen outer scale (1/<k_perp>, <1/k_perp>, or 1/k_f)
     chi_a: np.ndarray  # of z+
     eta_turb: np.ndarray  # l_perp z+_x^2 / (2 z+_rms)
     drives: dict[str, float]  # F_f of each compressive field (Eq. 46)
@@ -234,6 +350,7 @@ class Run:
     q_ccr: np.ndarray  # -w_plus_rhs_dissipation
     q_ccr_predicted: np.ndarray  # Eq. (75) with the slaved z-
     q_ccr_from_z_minus: np.ndarray  # Eq. (75) with the measured z-: W+ z-_rms / l_perp
+    lperp_mode: str = DEFAULT_LPERP_MODE
 
     @property
     def alignment(self):
@@ -241,11 +358,12 @@ class Run:
         return column(self.columns, "w_plus_align")
 
 
-def load_run(run_dir, fields=FIELDS):
+def load_run(run_dir, fields=FIELDS, *, lperp_mode=DEFAULT_LPERP_MODE):
     """Read one run directory and compute every measured quantity and estimate.
 
     `fields` are the compressive fields whose `<name>_rms` columns must exist;
-    `measured` and `predicted` hold those fields only.
+    `measured` and `predicted` hold those fields only. `lperp_mode` selects
+    which perpendicular outer scale (`mean`, `integral`, or `forcing`) is used.
     """
     run_dir = Path(run_dir)
     p = load_parameters(run_dir)
@@ -261,8 +379,7 @@ def load_run(run_dir, fields=FIELDS):
         print(f"{run_dir.name}: W- > W+ at the first saved time. The estimates assume "
               "z+ = u_perp - b_perp is the driving wave, so they do not describe this run.")
     z_plus_x = column(columns, "w_plus_align") * z_plus  # rms(z+_x), from the saved rms(z+_x)/z+_rms
-    k_perp = column(columns, "k_perp_plus")
-    l_perp = safe_divide(1.0, k_perp)
+    l_perp, k_perp = resolve_lperp(columns, run_dir, mode=lperp_mode, branch="plus")
     eta_turb = turbulent_diffusivity(z_plus, z_plus_x, l_perp)
     drives, f_psi = background_drives(p), psi_drive(p)
     f_rho = drives["drho"]
@@ -317,6 +434,7 @@ def load_run(run_dir, fields=FIELDS):
         q_ccr=-column(columns, "w_plus_rhs_dissipation"),
         q_ccr_predicted=ccr_heating_estimate(p.g, f_rho, z_plus_x, l_perp),
         q_ccr_from_z_minus=column(columns, "w_plus") * z_minus * k_perp,
+        lperp_mode=lperp_mode,
     )
 
 

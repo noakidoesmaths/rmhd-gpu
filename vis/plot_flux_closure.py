@@ -44,6 +44,7 @@ import numpy as np
 
 from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import (
+    DEFAULT_LPERP_MODE, KPERP_LABELS, LPERP_LABELS, add_lperp_arg,
     default_output_dir, describe_window, load_run, resolve_run_dirs, run_window, safe_divide, write_summary_csv,
 )
 
@@ -82,9 +83,9 @@ def flux_ratio(flux, drive, run):
     return flux / (drive * run.z_plus * run.l_perp)
 
 
-def read_run(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4, n_blocks=5):
+def read_run(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4, n_blocks=5, lperp_mode=DEFAULT_LPERP_MODE):
     """Window means of chi_A, the dimensionless fluxes and their estimate for one run."""
-    run = load_run(run_dir, ["drho"])
+    run = load_run(run_dir, ["drho"], lperp_mode=lperp_mode)
     window = run_window(run, tmin=tmin, tmax=tmax, tail_fraction=tail_fraction)
     f_rho, f_psi = run.drives["drho"], run.f_psi
 
@@ -97,6 +98,7 @@ def read_run(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4, n_blocks=5):
     rho_normalization = f_rho * run.l_perp * safe_divide(run.z_plus_x**2, run.z_plus)
     point = {
         "run": run_name(run.run_dir),
+        "lperp_mode": lperp_mode,
         "K_rho0": float(run.p.K_rho0),
         "t_start": float(run.times[window][0]),
         "t_end": float(run.times[window][-1]),
@@ -151,6 +153,7 @@ def main(argv=None):
     parser.add_argument("--blocks", type=int, default=5,
                         help="Blocks for the error bars on the window means; default 5 (0 to skip).")
     parser.add_argument("--no-labels", action="store_true", help="Do not label points with their run.")
+    add_lperp_arg(parser)
     parser.add_argument("--output", type=Path,
                         help="Image path (the CSV goes next to it); default: flux_closure.png in the run "
                              "directory, or in the folder holding the runs.")
@@ -160,7 +163,7 @@ def main(argv=None):
     try:
         run_dirs = resolve_run_dirs(args.paths)
         points = [read_run(run_dir, tmin=args.tmin, tmax=args.tmax, tail_fraction=args.tail_fraction,
-                           n_blocks=args.blocks) for run_dir in run_dirs]
+                           n_blocks=args.blocks, lperp_mode=args.lperp_mode) for run_dir in run_dirs]
     except (OSError, ValueError) as error:
         parser.error(str(error))
     output = (args.output or default_output_dir(run_dirs) / "flux_closure.png").expanduser().resolve()
@@ -236,11 +239,18 @@ def main(argv=None):
             ax.axhline(0.0, color="0.3", lw=0.8)
         else:
             ax.set_yscale("log")
+        xlabel = (
+            rf"$\chi_A = z^+_{{\rm rms}}\,{KPERP_LABELS[args.lperp_mode]}/(v_A\langle k_\parallel\rangle)$"
+            if args.x_key == "chi_A" else X_LABELS[args.x_key]
+        )
         ax.grid(which="both")
-        ax.set(xlabel=X_LABELS[args.x_key], ylabel=ylabel, title=title)
+        ax.set(xlabel=xlabel, ylabel=ylabel, title=title)
         ax.legend()
 
-    fig.suptitle(f"Flux closure: window means, {describe_window(args.tmin, args.tmax, args.tail_fraction)}")
+    fig.suptitle(
+        f"Flux closure: window means, {describe_window(args.tmin, args.tmax, args.tail_fraction)}"
+        f"  (${LPERP_LABELS[args.lperp_mode]}$)"
+    )
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

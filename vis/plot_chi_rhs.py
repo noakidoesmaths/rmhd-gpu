@@ -31,12 +31,15 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import elsasser_rms, read_columns, safe_divide, time_window, turbulence_strength
+from vis.run_quantities import (
+    LPERP_LABELS, add_lperp_arg, elsasser_rms, read_columns, resolve_lperp,
+    safe_divide, time_window, turbulence_strength,
+)
 
 ROUNDOFF = 1e-8
-REQUIRED_COLUMNS = (
+BASE_REQUIRED_COLUMNS = (
     "time", "vA", "w_plus", "w_minus",
-    "k_perp_plus", "k_perp_minus", "k_prl_plus", "k_prl_minus",
+    "k_prl_plus", "k_prl_minus",
     "rms_lin_z_plus", "rms_lin_z_minus", "chi_rhs_plus_kzn0",
     "chi_rhs_minus_kzn0", "chi_s_drive",
 )
@@ -45,6 +48,7 @@ REQUIRED_COLUMNS = (
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
+    add_lperp_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/chi_rhs.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
@@ -55,9 +59,17 @@ def main(argv=None):
     output = args.output or run_dir / "chi_rhs.png"
 
     columns = read_columns(csv_path)
-    missing = [name for name in REQUIRED_COLUMNS if name not in columns]
+    required = BASE_REQUIRED_COLUMNS + (("k_perp_plus", "k_perp_minus") if args.lperp_mode == "mean" else ())
+    missing = [name for name in required if name not in columns]
     if missing:
         raise SystemExit(f"{csv_path} is missing columns {', '.join(missing)}.")
+    try:
+        k_perp_by_branch = {
+            branch: resolve_lperp(columns, run_dir, mode=args.lperp_mode, branch=branch)[1]
+            for branch in ("plus", "minus")
+        }
+    except ValueError as error:
+        raise SystemExit(f"{run_dir}: {error}") from None
     time = columns["time"]
     z = {branch: elsasser_rms(columns[f"w_{branch}"]) for branch in ("plus", "minus")}
 
@@ -72,7 +84,7 @@ def main(argv=None):
     for ax, branch, opposite, sign in ((ax_plus, "plus", "minus", "+"), (ax_minus, "minus", "plus", "-")):
         color = COLORS[f"z_{branch}"]
         chi_a = turbulence_strength(
-            z[opposite], columns[f"k_perp_{branch}"], columns[f"k_prl_{branch}"], columns["vA"],
+            z[opposite], k_perp_by_branch[branch], columns[f"k_prl_{branch}"], columns["vA"],
         )
         target_resolved = z[branch] > ROUNDOFF * z[opposite]
         chi_rms = np.where(both_resolved, columns[f"chi_rhs_{branch}_kzn0"], np.nan)
@@ -113,7 +125,7 @@ def main(argv=None):
         ax.legend()
     ax_entropy.set_xlabel("time")
     fig.supylabel(r"$\chi$")
-    fig.suptitle(f"{run_name(run_dir)}: nonlinear-to-linear ratios")
+    fig.suptitle(f"{run_name(run_dir)}: nonlinear-to-linear ratios  (${LPERP_LABELS[args.lperp_mode]}$)")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

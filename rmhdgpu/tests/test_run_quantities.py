@@ -146,3 +146,124 @@ def test_default_output_dir_is_never_the_working_directory(tmp_path):
     assert rq.default_output_dir([one]) == one  # one run: inside it
     assert rq.default_output_dir([one, two]) == (tmp_path / "a").resolve()  # the folder holding them
     assert rq.default_output_dir([one, three]) == tmp_path.resolve()  # different folders: common parent
+
+
+def test_lperp_modes_update_all_derived_quantities(tmp_path):
+    run_dir = write_run(tmp_path / "run", {
+        "time": [0.0, 1.0], "w_plus": [4.0, 4.0], "w_minus": [1.0, 1.0],
+        "k_perp_plus": [4.0, 4.0], "l_perp_plus": [0.5, 0.5], "forcing_plus_k_f": [2.5, 2.5],
+        "k_prl_plus": [0.5, 0.5], "w_plus_align": [0.6, 0.6],
+        "drho_rms": [0.3, 0.3], "du_par_rms": [0.4, 0.4], "db_par_rms": [0.6, 0.6],
+        "V_rho_x": [-0.01, -0.01], "V_psi_x": [0.02, 0.02],
+    })
+    expected_lperp = {"mean": 0.25, "integral": 0.5, "forcing": 0.4}
+    for mode, l_exp in expected_lperp.items():
+        run = rq.load_run(run_dir, lperp_mode=mode)
+        k_exp = 1.0 / l_exp
+        assert run.lperp_mode == mode
+        np.testing.assert_allclose(run.l_perp, [l_exp, l_exp])
+        np.testing.assert_allclose(run.k_perp, [k_exp, k_exp])
+        np.testing.assert_allclose(run.chi_a, [4.0 * k_exp / (2.0 * 0.5)] * 2)
+        np.testing.assert_allclose(run.eta_turb, [l_exp * 2.4**2 / (2.0 * 4.0)] * 2)
+        np.testing.assert_allclose(run.predicted["drho"], [0.05 * l_exp * 0.6] * 2)
+        np.testing.assert_allclose(run.z_ratio_predicted, [l_exp * 4.0 * 0.3 / 16.0] * 2)
+        np.testing.assert_allclose(run.q_ccr_from_z_minus, [4.0 * 2.0 * k_exp] * 2)
+
+
+def test_integral_lperp_falls_back_to_spectra_csv(tmp_path):
+    run_dir = write_run(tmp_path / "old_run", {
+        "time": [0.0, 1.0, 2.0], "w_plus": [1.0, 1.0, 1.0], "w_minus": [0.25, 0.25, 0.25],
+        "k_perp_plus": [3.0, 3.0, 3.0], "k_prl_plus": [1.0, 1.0, 1.0], "w_plus_align": [0.5, 0.5, 0.5],
+        "drho_rms": [0.1, 0.1, 0.1], "du_par_rms": [0.1, 0.1, 0.1], "db_par_rms": [0.1, 0.1, 0.1],
+    })
+    # Two spectrum times t=0 (k=2 only -> l=0.5) and t=2 (equal energy at k=2,4 -> l=0.375).
+    with (run_dir / "spectra.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["time", "step", "quantity", "kperp", "value"])
+        writer.writerow([0.0, 0, "z_plus", 2.0, 1.0])
+        writer.writerow([2.0, 10, "z_plus", 2.0, 1.0])
+        writer.writerow([2.0, 10, "z_plus", 4.0, 1.0])
+        writer.writerow([2.0, 10, "z_minus", 8.0, 5.0])  # other branch must not mix into z_plus
+    run = rq.load_run(run_dir, lperp_mode="integral")
+    np.testing.assert_allclose(run.l_perp, [0.5, 0.4375, 0.375])
+    np.testing.assert_allclose(run.k_perp, [2.0, 1.0 / 0.4375, 1.0 / 0.375])
+
+
+def test_lperp_mode_errors_and_empty_field(tmp_path):
+    run_dir = write_run(tmp_path / "unforced", {
+        "time": [0.0, 1.0], "w_plus": [0.0, 1.0], "w_minus": [0.0, 0.0],
+        "k_perp_plus": [0.0, 2.0], "l_perp_plus": [0.0, 0.5],
+        "k_prl_plus": [1.0, 1.0], "w_plus_align": [0.0, 0.5], "drho_rms": [0.0, 0.1],
+    })
+    # Empty field row (l_perp_plus == 0) becomes NaN just like k_perp_plus == 0 in mean mode.
+    run = rq.load_run(run_dir, ["drho"], lperp_mode="integral")
+    assert np.isnan(run.l_perp[0]) and run.l_perp[1] == pytest.approx(0.5)
+
+    with pytest.raises(ValueError, match="forcing_plus_k_f"):
+        rq.load_run(run_dir, ["drho"], lperp_mode="forcing")
+    with pytest.raises(ValueError, match="Unknown lperp mode"):
+        rq.load_run(run_dir, ["drho"], lperp_mode="bogus")
+
+    no_integral = write_run(tmp_path / "no_integral", {
+        "time": [0.0, 1.0], "w_plus": [1.0, 1.0], "k_perp_plus": [2.0, 2.0], "drho_rms": [0.1, 0.1],
+    })
+    with pytest.raises(ValueError, match="l_perp_plus"):
+        rq.load_run(no_integral, ["drho"], lperp_mode="integral")
+
+
+@pytest.mark.parametrize("mode", ["mean", "integral", "forcing"])
+def test_vis_scripts_accept_lperp_cli_flag(tmp_path, mode):
+    from vis import (
+        plot_buoyancy_mechanism, plot_chi_a, plot_chi_rhs, plot_flux_closure,
+        plot_slaved_gradient_scan, plot_slaved_projection, plot_zplus_heating,
+    )
+
+    n = 6
+    run_dir = write_run(tmp_path / f"run_{mode}", {
+        "time": list(np.linspace(0.0, 5.0, n)),
+        "vA": [2.0] * n,
+        "w_plus": [4.0] * n,
+        "w_minus": [0.25] * n,
+        "k_perp_plus": [4.0] * n,
+        "k_perp_minus": [4.0] * n,
+        "l_perp_plus": [0.5] * n,
+        "l_perp_minus": [0.5] * n,
+        "forcing_plus_k_f": [2.5] * n,
+        "forcing_minus_k_f": [2.5] * n,
+        "k_prl_plus": [1.0] * n,
+        "k_prl_minus": [1.0] * n,
+        "w_plus_align": [0.6] * n,
+        "u_perp_rms": [2.0] * n,
+        "b_perp_rms": [2.0] * n,
+        "drho_rms": [0.3] * n,
+        "du_par_rms": [0.4] * n,
+        "db_par_rms": [0.6] * n,
+        "V_rho_x": [-0.02] * n,
+        "V_psi_x": [0.02] * n,
+        "q_dcf": [0.05] * n,
+        "q_ccr_source": [-0.01] * n,
+        "acr_g": [-0.08] * n,
+        "w_plus_rhs_forcing": [0.1] * n,
+        "w_plus_rhs_dissipation": [-0.04] * n,
+        "w_minus_rhs_dissipation": [-0.01] * n,
+        "rms_lin_z_plus": [1.0] * n,
+        "rms_lin_z_minus": [0.2] * n,
+        "chi_rhs_plus_kzn0": [0.5] * n,
+        "chi_rhs_minus_kzn0": [1.5] * n,
+        "chi_s_drive": [0.8] * n,
+    })
+
+    out_flux = plot_flux_closure.main([str(run_dir), "--lperp", mode, "--blocks", "0"])
+    assert out_flux.is_file()
+    out_slaved = plot_slaved_projection.main([str(run_dir), "--lperp", mode])
+    assert out_slaved.is_file()
+    out_scan = plot_slaved_gradient_scan.main([str(run_dir), "--fields", "drho", "--zminus", "--lperp", mode])
+    assert all(p.is_file() for p in out_scan)
+    out_heat = plot_zplus_heating.main([str(run_dir), "--lperp", mode])
+    assert out_heat.is_file()
+    out_chia = plot_chi_a.main([str(run_dir), "--lperp", mode])
+    assert out_chia.is_file()
+    out_chirhs = plot_chi_rhs.main([str(run_dir), "--lperp", mode])
+    assert out_chirhs.is_file()
+    out_buoy = plot_buoyancy_mechanism.main([str(run_dir), "--lperp", mode])
+    assert out_buoy.is_file()

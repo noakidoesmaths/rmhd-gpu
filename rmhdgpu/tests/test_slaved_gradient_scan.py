@@ -325,7 +325,7 @@ def test_cli_defaults_to_all_fields_and_writes_one_png_per_field_and_simple_summ
         reader = csv.DictReader(handle)
         rows = list(reader)
         assert set(reader.fieldnames) == {
-            "run_dir", "field", "forcing", "saturated_rms", "slaved_rms",
+            "run_dir", "lperp_mode", "field", "forcing", "saturated_rms", "slaved_rms",
             "t_start", "t_end", "n_samples",
         }
     assert len(rows) == 9

@@ -50,7 +50,7 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import load_run, time_window
+from vis.run_quantities import LPERP_LABELS, LPERP_PLAIN_LABELS, add_lperp_arg, load_run, time_window
 
 # Above this share of D+ in the forced shell or below, D+ is not mostly cascade.
 FORCED_SHELL_WARNING = 0.1
@@ -160,6 +160,7 @@ def main(argv=None):
     parser.add_argument("--tmax", type=float, help="End of the averaging window; default: end of the run.")
     parser.add_argument("--tail-fraction", type=float, default=0.4,
                         help="Without --tmin, average this final fraction of the run; default 0.4.")
+    add_lperp_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/zplus_heating.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
@@ -169,11 +170,12 @@ def main(argv=None):
         run_dir = run_dir.parent
     output = args.output or run_dir / "zplus_heating.png"
     try:
-        run = load_run(run_dir, fields=())
+        run = load_run(run_dir, fields=(), lperp_mode=args.lperp_mode)
         window = time_window(run.times, tmin=args.tmin, tmax=args.tmax, tail_fraction=args.tail_fraction)
     except ValueError as error:
         parser.error(str(error))
-    missing = [name for name in ("w_plus", "k_perp_plus", "w_plus_align") if name not in run.columns]
+    needed = ("w_plus", "k_perp_plus", "w_plus_align") if args.lperp_mode == "mean" else ("w_plus", "w_plus_align")
+    missing = [name for name in needed if name not in run.columns]
     if missing:
         parser.error(f"Scalar diagnostics are missing {missing}, so there are no estimates.")
     t_start, t_end = run.times[window][0], run.times[window][-1]
@@ -201,7 +203,7 @@ def main(argv=None):
               if np.isfinite(total_loss) and total_loss > 0.0 else None)
     shares_text = None if shares is None else ", ".join(f"{name} {100 * share:.0f}%" for name, share in shares.items())
 
-    print(f"{run_name(run_dir)}: window t = {t_start:g} to {t_end:g}")
+    print(f"{run_name(run_dir)}: window t = {t_start:g} to {t_end:g} (l_perp = {LPERP_PLAIN_LABELS[args.lperp_mode]})")
     for name, (measured, predicted) in means.items():
         print(f"  {name}  measured {measured:.4g}  estimate {predicted:.4g}  ratio {ratios[name]:.3g}")
     if shares is not None:
@@ -224,7 +226,10 @@ def main(argv=None):
         ax.set(xlabel="time", ylabel="heating rate", title=title)
         ax.legend()
 
-    suptitle = f"{run_name(run_dir)}: heating of $z^+$, window t = {t_start:.4g} to {t_end:.4g}"
+    suptitle = (
+        f"{run_name(run_dir)}: heating of $z^+$, window t = {t_start:.4g} to {t_end:.4g}"
+        f"  (${LPERP_LABELS[args.lperp_mode]}$)"
+    )
     if shares is not None:
         suptitle += f"\nshare of the measured $z^+$ loss: {shares_text}"
     fig.suptitle(suptitle)

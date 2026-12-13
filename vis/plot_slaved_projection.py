@@ -34,7 +34,7 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import AMPLITUDE_LABELS, FIELDS, load_run
+from vis.run_quantities import AMPLITUDE_LABELS, FIELDS, LPERP_LABELS, add_lperp_arg, load_run
 
 
 def finite_mean(values, fmt):
@@ -48,6 +48,7 @@ def main(argv=None):
     parser.add_argument("run_dir", type=Path, help="Run directory with input_copy.input and scalar_diagnostics.csv.")
     parser.add_argument("--fields", nargs="+", choices=FIELDS, default=list(FIELDS),
                         help="Compressive panels to show; the z-/z+, z+- and u_perp/b_perp panels are always added.")
+    add_lperp_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/slaved_projection.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
@@ -55,7 +56,7 @@ def main(argv=None):
     run_dir = args.run_dir.expanduser().resolve()
     output = args.output or run_dir / "slaved_projection.png"
     try:
-        run = load_run(run_dir, args.fields)
+        run = load_run(run_dir, args.fields, lperp_mode=args.lperp_mode)
     except ValueError as error:
         parser.error(str(error))
     t, v_a = run.times, run.p.vA
@@ -110,7 +111,7 @@ def main(argv=None):
 
     p = run.p
     fig.suptitle(
-        f"{run_name(run_dir)}: slaved amplitudes\n"
+        f"{run_name(run_dir)}: slaved amplitudes  (${LPERP_LABELS[args.lperp_mode]}$)\n"
         rf"$g$ = {p.g:.4g}, $\chi$ = {p.chi:g}, $K_\rho$ = {p.K_rho0:g}, $N^2$ = {p.N_sq:.4g};  "
         rf"mean rms$(z^+_x)/z^+_{{\rm rms}}$ = {finite_mean(run.alignment, '.3f')} "
         rf"(isotropic {1.0 / np.sqrt(2.0):.3f});  mean $\chi_A$ = {finite_mean(run.chi_a, '.3g')}"

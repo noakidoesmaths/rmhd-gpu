@@ -45,8 +45,8 @@ PHYSICS = {
 
 # The channel columns, in the order `channel_scalar_diagnostics` writes them.
 CHANNEL_COLUMNS = [
-    "w_plus", "w_minus", "k_perp_plus", "k_perp_minus", "k_prl_plus", "k_prl_minus",
-    "k_prl_rms_plus", "k_prl_rms_minus",
+    "w_plus", "w_minus", "k_perp_plus", "k_perp_minus", "l_perp_plus", "l_perp_minus",
+    "k_prl_plus", "k_prl_minus", "k_prl_rms_plus", "k_prl_rms_minus",
     "w_plus_align", "w_minus_align", "u_perp_rms", "b_perp_rms", "V_rho_x", "V_psi_x", "q_dcf", "q_ccr_source",
     "N_sq", "vA", "acr_B", "acr_g", "acr_th",
 ]
@@ -245,6 +245,41 @@ def test_kperp_mean_is_a_sensible_outer_scale(equation_set: str) -> None:
     kperp_max = float(backend.scalar_to_float(backend.xp.max(backend.xp.sqrt(grid.kperp2))))
 
     assert 0.0 < kperp_mean <= kperp_max
+
+
+@pytest.mark.parametrize("backend_name", ["numpy", "scipy_cpu", "cupy"])
+def test_elsasser_lperp_integral_matches_analytic_modes(backend_name: str) -> None:
+    """`<1/k_perp>` equals `1/k_0` for a single mode, averages `1/k` over modes, and handles k_perp = 0."""
+
+    backend, grid, fft = _single_mode_context(backend_name)
+    xp = backend.xp
+    x = backend.to_numpy(grid.x)[:, None, None]
+    y = backend.to_numpy(grid.y)[None, :, None]
+    z = backend.to_numpy(grid.z)[None, None, :]
+
+    # Single mode k = (1, 2, 1) -> |k_perp| = sqrt(5).
+    single = np.cos(1.0 * x + 2.0 * y + 1.0 * z)
+    single_hat = fft.r2c(xp.asarray(single.astype(grid.real_dtype)))
+    assert channels.elsasser_lperp_integral(single_hat, grid, backend) == pytest.approx(
+        1.0 / np.sqrt(5.0), rel=1.0e-12,
+    )
+
+    # Two modes with equal Elsasser energy: k1 = (1, 0, 1) (|k_perp|=1) and k2 = (3, 0, 1) (|k_perp|=3).
+    # Equal E_k ~ k_perp^2 |f_k|^2 requires potential amplitude proportional to 1 / k_perp.
+    two_modes = np.cos(1.0 * x + 0.0 * y + 1.0 * z) + (1.0 / 3.0) * np.cos(3.0 * x + 0.0 * y + 1.0 * z)
+    two_hat = fft.r2c(xp.asarray(two_modes.astype(grid.real_dtype)))
+    l_int = channels.elsasser_lperp_integral(two_hat, grid, backend)
+    k_mean = channels.elsasser_kperp_mean(two_hat, grid, backend)
+    assert k_mean == pytest.approx(2.0, rel=1.0e-12)
+    assert l_int == pytest.approx(0.5 * (1.0 + 1.0 / 3.0), rel=1.0e-12)
+    assert l_int > 1.0 / k_mean
+
+    # Empty field and pure k_perp = 0 mode return 0.0 without NaN.
+    zero_hat = xp.zeros(grid.fourier_shape, dtype=grid.complex_dtype)
+    assert channels.elsasser_lperp_integral(zero_hat, grid, backend) == 0.0
+    kperp0 = np.cos(1.0 * z) * np.ones(grid.real_shape)
+    kperp0_hat = fft.r2c(xp.asarray(kperp0.astype(grid.real_dtype)))
+    assert channels.elsasser_lperp_integral(kperp0_hat, grid, backend) == 0.0
 
 
 @pytest.mark.parametrize("backend_name", ["numpy", "scipy_cpu", "cupy"])
