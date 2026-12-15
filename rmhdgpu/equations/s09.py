@@ -413,14 +413,14 @@ def _unweighted_field_energy(field_hat: Any, grid: Any, backend: Any) -> float:
     return modal_average(0.5 * backend.xp.abs(field_hat) ** 2, grid, backend)
 
 
-def total_energy_dissipation_rhs(
+def total_energy_dissipation_modal_density(
     state: State,
     grid: Any,
     backend: Any,
     linear_ops: dict[str, Any],
     params: Any,
-) -> float:
-    """Return the signed dissipative contribution to `d_t E`.
+) -> Any:
+    """Return signed modal energy loss using the active damping operators.
 
     Sign convention:
 
@@ -440,6 +440,19 @@ def total_energy_dissipation_rhs(
         - p.dbpar_energy_weight * linear_ops["dbpar"] * xp.abs(state["dbpar"]) ** 2
         - p.entropy_energy_weight * linear_ops["s"] * xp.abs(state["s"]) ** 2
     )
+    return density_hat
+
+
+def total_energy_dissipation_rhs(
+    state: State,
+    grid: Any,
+    backend: Any,
+    linear_ops: dict[str, Any],
+    params: Any,
+) -> float:
+    """Return the signed dissipative contribution to `d_t E`."""
+
+    density_hat = total_energy_dissipation_modal_density(state, grid, backend, linear_ops, params)
     return modal_average(density_hat, grid, backend)
 
 
@@ -522,9 +535,13 @@ def compute_equation_scalar_diagnostics(
         backend=backend,
         params=params,
         linear_ops=linear_ops,
-        extra_rhs_terms=extra_rhs_terms,
     )
     rhs_terms = budgets["total_energy"].setdefault("rhs_terms", {})
+    # Keep the instantaneous loss before replacing RHS terms by interval means.
+    if linear_ops is not None:
+        diagnostics["heating_total"] = -rhs_terms["dissipation"]
+    if extra_rhs_terms is not None:
+        rhs_terms.update({name: float(value) for name, value in extra_rhs_terms.get("total_energy", {}).items()})
     if budget_rhs_terms is not None and "total_energy" in budget_rhs_terms:
         rhs_terms.clear()
         rhs_terms.update({name: float(value) for name, value in budget_rhs_terms["total_energy"].items()})

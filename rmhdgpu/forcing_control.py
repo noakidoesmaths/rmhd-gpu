@@ -19,8 +19,7 @@ from typing import Any
 
 import numpy as np
 
-
-RANDOM_INCREMENT_MODELS = frozenset({"random_increment_phase", "orthogonal_template_phase"})
+from rmhdgpu import forcing_increment
 
 
 def _positive(name: str, value: Any, *, allow_zero: bool = False) -> float:
@@ -147,7 +146,7 @@ class ControlledShellSettings:
             raise ValueError("report_parallel_planes must be bool.")
         if self.min_forced_modes < 8:
             raise ValueError("min_forced_modes must be at least eight.")
-        if self.phase_model not in {"none", "fixed_gain_angle", *RANDOM_INCREMENT_MODELS}:
+        if self.phase_model not in {"none", "fixed_gain_angle", *forcing_increment.MODELS}:
             raise ValueError("Unknown controlled-forcing phase_model.")
         self.phase_angle_max = _positive("phase_angle_max", self.phase_angle_max, allow_zero=True)
         if self.phase_angle_max > 0.5:
@@ -430,10 +429,14 @@ def configure(control, config: Any, grid: Any, backend: Any, dealias_mask: Any |
     control.mode_rows = []
     # Independent seed streams keep templates identical when the phase model changes.
     seed = np.random.SeedSequence(config.forcing_seed)
-    streams = seed.spawn(4)
+    offset = 4 if s.phase_model == forcing_increment.TEMPLATE_MODEL else 2
+    streams = seed.spawn(offset + 2)
     for b in s.branches:
         index = 0 if b == "plus" else 1
         rng = np.random.default_rng(streams[index])
+        # The same transverse modes occur in each plane. Normalizing once
+        # over the union gives each plane equal energy before the template
+        # increment's global projection, even if a plane has since emptied.
         template = np.sqrt(delta[ix, iy]/2) * np.exp(2j*np.pi*rng.random(len(ix)))
         template /= math.sqrt(float(np.sum(2/(4*delta[ix, iy]*control.normalization)*abs(template)**2)))
         phi = np.zeros(len(ix))
@@ -442,9 +445,8 @@ def configure(control, config: Any, grid: Any, backend: Any, dealias_mask: Any |
             energy_weights = 2*abs(template)**2/delta[ix, iy]
             phi -= np.average(phi, weights=energy_weights)
             phi *= s.phase_angle_max / max(abs(phi))
-        if s.phase_model in RANDOM_INCREMENT_MODELS:
-            from rmhdgpu.forcing_increment import configure as configure_increment
-            configure_increment(control, b, streams[index+2])
+        if s.phase_model in forcing_increment.MODELS:
+            forcing_increment.configure(control, b, streams[index+offset])
         control.templates[b] = backend.asarray(template, dtype=grid.complex_dtype)
         control.angles[b] = backend.asarray(phi, dtype=grid.real_dtype)
         for j, (i_x, i_y, i_z) in enumerate(zip(ix, iy, iz, strict=True)):
@@ -591,10 +593,9 @@ def advance(control, state: Any, dt: float, time: float, *, final: bool = False)
             # Reporting cannot change which energy the controller measures.
             perpendicular = perpendicular_shell_energy(control, state, b)
         wide_damping = event["log_gain"] < 0 and damping_scope != "shell"
-        if control.settings.phase_model in RANDOM_INCREMENT_MODELS:
-            from rmhdgpu.forcing_increment import apply as apply_increment
+        if control.settings.phase_model in forcing_increment.MODELS:
             before = control.equation.forcing_branch_values(control, state, b, control.indices).copy()
-            event.update(apply_increment(control, state, b, event, before))
+            event.update(forcing_increment.apply(control, state, b, event, before))
         else:
             # Preserve the original models' arithmetic and reduction paths.
             before = control.equation.forcing_branch_values(control, state, b, control.indices).copy() if control.diagnostic_hook is not None else None
@@ -773,9 +774,9 @@ def write_metadata(control, output_dir: str | Path) -> None:
                                          ("minus" if b == "plus" else "plus") for b in ("plus", "minus")},
                     "interpretation": "driving-scale proxy, not a measured decorrelation time; alignment omitted",
                     "empty_branches": "an empty opposite branch gives infinite tau_nl; an empty reference shell gives NaN"}}
-    if control.settings.phase_model in RANDOM_INCREMENT_MODELS:
-        from rmhdgpu.forcing_increment import metadata as increment_metadata
-        metadata[control.settings.phase_model] = increment_metadata(control.settings.phase_model)
+    model = control.settings.phase_model
+    if model in forcing_increment.MODELS:
+        metadata[model] = forcing_increment.metadata(model)
     if control.settings.kz_indices is not None or control.settings.report_parallel_planes:
         from rmhdgpu.forcing_planes import metadata as plane_metadata
         metadata["parallel_actuator"] = plane_metadata(control)
@@ -789,16 +790,14 @@ HISTORY_FIELDS = ("initialized", "elapsed", "interval_target", "interval_max", "
 def forcing_history(control):
     """JSON-compatible continuation history; templates/angles remain arrays."""
     saved = {key: getattr(control, key) for key in HISTORY_FIELDS}
-    if control.settings.phase_model in RANDOM_INCREMENT_MODELS:
-        from rmhdgpu.forcing_increment import history as increment_history
-        saved.update(increment_history(control))
+    if control.settings.phase_model in forcing_increment.MODELS:
+        saved.update(forcing_increment.history(control))
     return saved
 
 
 def restore_forcing_history(control, history):
     """Restore an already validated continuation without another startup kick."""
-    if control.settings.phase_model in RANDOM_INCREMENT_MODELS:
-        from rmhdgpu.forcing_increment import restore as restore_increment
-        restore_increment(control, history)
+    if control.settings.phase_model in forcing_increment.MODELS:
+        forcing_increment.restore(control, history)
     for key in HISTORY_FIELDS:
         setattr(control, key, history[key])

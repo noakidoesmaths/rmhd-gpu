@@ -24,7 +24,7 @@ def test_report_switch_requires_bool(report):
         configuration(report=report)
 
 
-@pytest.mark.parametrize("model", ["none", "fixed_gain_angle", "random_increment_phase"])
+@pytest.mark.parametrize("model", ["none", "fixed_gain_angle", "random_increment_phase", "template_increment_phase"])
 @pytest.mark.parametrize("precision", ["float32", "float64"])
 def test_equal_startup_energy_and_one_total_target(model, precision, production_backend):
     config = configuration(model=model, precision=precision, backend=production_backend,
@@ -98,9 +98,10 @@ def test_multiplane_aggregate_work_and_plane_partition(gain, empty_plane, precis
         np.testing.assert_array_equal(after, old)
 
 
+@pytest.mark.parametrize("model", ["random_increment_phase", "template_increment_phase"])
 @pytest.mark.parametrize("scope", ["branch_total", "branch_nonzero_kz", "shell", "perpendicular_shell"])
-def test_reporting_does_not_change_feedback_or_actuation(scope, production_backend):
-    config = configuration(backend=production_backend, scope=scope, both=False, planes=[1, 2, 3])
+def test_reporting_does_not_change_feedback_or_actuation(scope, model, production_backend):
+    config = configuration(backend=production_backend, scope=scope, both=False, planes=[1, 2, 3], model=model)
     state, ordinary = context(config)
     reported = deepcopy(config)
     reported.controlled_shell.report_parallel_planes = True
@@ -117,7 +118,8 @@ def test_reporting_does_not_change_feedback_or_actuation(scope, production_backe
     assert other.backend.scalar_to_float(other["omega"][1, 0, 0].real) == 1e4
 
 
-def test_input_round_trip_defaults_reference_and_metadata(tmp_path):
+@pytest.mark.parametrize("model", ["random_increment_phase", "template_increment_phase"])
+def test_input_round_trip_defaults_reference_and_metadata(tmp_path, model):
     doc = dict(equations=dict(type="s09"), grid=dict(Nx=16, Ny=16, Nz=32),
         forcing=dict(type="controlled_shell", use_forcing=True, forcing_seed=37,
             controlled_shell=dict(k_sigma_min=2., k_sigma_max=3., branches=["plus"],
@@ -132,7 +134,7 @@ def test_input_round_trip_defaults_reference_and_metadata(tmp_path):
     assert not legacy.config.controlled_shell.report_parallel_planes
     _, baseline = context(legacy.config)
     for planes in ([1], [1, 2, 3, 4, 5], [5]):
-        doc["forcing"]["controlled_shell"].update(phase_model="random_increment_phase",
+        doc["forcing"]["controlled_shell"].update(phase_model=model,
             kz_indices=planes, report_parallel_planes=True)
         path.write_text(dump_toml(doc))
         settings = resolve_run_settings(runfile_path=path)
@@ -148,4 +150,9 @@ def test_input_round_trip_defaults_reference_and_metadata(tmp_path):
         metadata = json.loads((tmp_path/"forcing_metadata.json").read_text())
         assert metadata["parallel_actuator"]["reference_harmonic"] == 1
         assert metadata["parallel_actuator"]["actuator_harmonics"] == planes
-        assert "post-control" in metadata["random_increment_phase"]["sign_conditioning"]
+        if model == "random_increment_phase":
+            assert "post-control" in metadata[model]["sign_conditioning"]
+        else:
+            assert "random_increment_phase" not in metadata
+            assert "projection" in metadata[model]["sign_conditioning"]
+            assert "projection" in metadata["parallel_actuator"]["positive_direction"]

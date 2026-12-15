@@ -212,6 +212,43 @@ If auto dissipation is enabled, the scalar CSV also includes:
 - `auto_dissipation_ud`
 - `auto_dissipation_Ed`
 
+With spectra enabled (`[output] t_out_spec > 0`), `spectra.csv` also contains
+`heating_total`: the instantaneous loss of the equation-set total energy to
+dissipation, binned in perpendicular wavenumber. It uses the **active runtime
+damping operators**, including current automatic coefficients or unequal
+manual per-field coefficients and parallel damping. No extra input switch is
+needed. The existing energy spectra and output cadence are unchanged.
+
+For diagonal damping `d_t f_k = -D_f(k,t) f_k`, each field contributes
+`2 D_f(k,t) E_f(k,t)` before binning, with the same physical energy weights,
+one-sided rFFT accounting and volume normalization as the scalar budget.
+The values are **shell sums**, not densities per unit wavenumber:
+
+```text
+sum(spectral heating_total bins) = scalar heating_total
+```
+
+This equality applies at matching saved **time and step**. The new scalar
+`heating_total` uses the instantaneous state and operators. The existing
+`total_energy_rhs_dissipation` column remains the signed **preceding-interval
+mean** used for budget accounting (zero at the initial output), so its negative
+need not equal an instantaneous spectrum. Heating includes both perpendicular
+and parallel loss, not forcing or stratification work. The signed `a`-energy
+weight for `low_beta_stratified` with `N2 < 0` is preserved: in that case
+`heating_total` can be negative and is a signed quadratic-energy loss rather
+than positive thermodynamic heating.
+
+Plot the saved heating with:
+
+```bash
+python vis/plot_spectra.py outputs/spectra.csv --quantities heating_total
+```
+
+That plot has no inertial-range slope guide and uses a symmetric-log y-axis
+when values are negative. Existing spectra without heating remain readable.
+Exact heating generally cannot be reconstructed from old binned energy
+spectra alone: damping varies inside each bin and across its parallel modes.
+
 The full-field snapshots are self-contained. Each file stores:
 
 - `/metadata` with grid size, box size, backend, dtypes, and `x`, `y`, `z`
@@ -399,18 +436,12 @@ reinterpreted as powers; historical stochastic runs require their pinned source.
 
 #### Controlled shell forcing
 
-<<<<<<< HEAD
-Controlled forcing rescales one branch in a perpendicular Fourier band at a
-selected nonzero parallel harmonic. It supports the `alfvenic`, `s09`,
+Controlled forcing acts on a branch in a perpendicular Fourier band at selected
+nonzero parallel harmonics (one by default). It supports the `alfvenic`, `s09`,
 `low_beta_stratified`, `inhomogeneous_rmhd_rho`, and `inhomogeneous_rmhd_s`
 equations. With nonzero background gradients in the inhomogeneous sets, z± are
 not linear eigenmodes, so energy put into one branch also leaks linearly into
 the other branch and the compressive fields. A plus-only control changes `phi - psi` while
-=======
-Controlled forcing acts on a branch in a perpendicular Fourier band at selected
-nonzero parallel harmonics (one by default). It supports the `alfvenic`, `s09`, and
-`low_beta_stratified` equations. A plus-only control changes `phi - psi` while
->>>>>>> upstream/main
 preserving `phi + psi` to roundoff, including an already nonzero minus branch.
 
 For example, control the physical plus RMS towards 0.2:
@@ -453,37 +484,48 @@ python -m rmhdgpu.run examples/controlled_power_alfvenic.input
 python -m rmhdgpu.run examples/controlled_target_nokia_rho.input
 ```
 
-Two optional controls can be added to the existing `[forcing.controlled_shell]`
-table. All existing defaults are unchanged: `phase_model = "none"`, a single
-actuator at `kz_index = 1`, and no per-plane reporting.
+To drive modes with a fixed template, set `phase_model` in the existing
+`[forcing.controlled_shell]` table. Both target and constant-power control
+support this model. The defaults remain `phase_model = "none"`, one actuator
+at `kz_index = 1` and no per-plane reporting.
 
 ```toml
 [forcing.controlled_shell]
 # Retain the existing shell bounds, branches and branch target tables.
-phase_model = "random_increment_phase"
+phase_model = "template_increment_phase"
 kz_indices = [1, 2, 3, 4, 5]  # Optional; omitting it uses [kz_index].
 report_parallel_planes = true  # Optional diagnostic output; default false.
 ```
 
-`random_increment_phase` applies full-circle random phases to an **added
-increment** on positive-gain events. One signed amplitude solves the requested
-shell-energy change including the cross term with the existing field. Individual
-modes can lose energy even when the shell total gains energy. Negative gains use
-the original real damping; zero gain leaves the fields unchanged. The existing
-`none` and `fixed_gain_angle` update arithmetic is preserved. `phase_angle_max`
-only controls `fixed_gain_angle`; random-increment phases always span the full
-circle. The global energy-control sign means the final applied increments are
-not unconditioned independent uniform phases.
+The three additive phase models differ in how they supply positive work.
 
-`orthogonal_template_phase` uses the same controller and RNG draw schedule, but
-builds positive-gain increments from the equal-energy shell template
-(`|T_k| exp(i theta_k)`) and projects out the real energy-inner-product
-component along the current shell field (`Re<a, u_orth> = 0`). Removing the
-multiplicative amplitude scaling and linear cross-term sign bias prevents
-single-mode condensation inside the forced shell while matching the exact
-requested shell work. Use `python vis/plot_forcing_modes.py RUN_DIRECTORY` to
-inspect `modal_max_mean` and the winning mode `(modal_max_nx, modal_max_ny,
+- `template_increment_phase` gives every driven mode the same energy in the
+  raw direction, with fresh independent full-circle phases. This lets depleted
+  modes refill even if their current amplitudes vanish. The controller projects
+  out the real energy overlap with the branch field once across all selected
+  planes. One nonnegative amplitude then supplies the requested work. The
+  projection and update can give different work to each mode.
+- `orthogonal_template_phase` also builds increments from the equal-energy
+  shell template (`|T_k| exp(i theta_k)`) and projects out the real
+  energy-inner-product component along the current shell field
+  (`Re<a, u_orth> = 0`). With several parallel harmonics, each plane is
+  projected separately and rescaled to an equal share of the shell energy.
+  It shares the RNG streams of `random_increment_phase`.
+- `random_increment_phase` scales the raw direction by each mode's current
+  amplitude, with equal direction energy across planes for multiple harmonics.
+  One signed amplitude accounts for the cross term with the existing field.
+  An empty mode in a populated plane stays empty under this kick.
+
+The two template models avoid the multiplicative amplitude scaling that lets
+`random_increment_phase` condense energy into a single mode of the forced
+shell. Use `python vis/plot_forcing_modes.py RUN_DIRECTORY` to inspect
+`modal_max_mean` and the winning mode `(modal_max_nx, modal_max_ny,
 modal_max_nz)` over time.
+
+All additive models require positive total actuator energy after startup.
+Negative gains apply real damping and zero gain leaves the fields unchanged.
+`phase_angle_max` only controls `fixed_gain_angle`. The random angles describe
+the raw direction. Energy control correlates the applied increments.
 
 Under `[forcing.controlled_shell.<branch>]` (when `control = "target"`),
 `damping_scope` controls which modes are damped on overshoot (`g < 0`) events:
@@ -494,19 +536,19 @@ grows energy at `k_perp = 1`), or `"branch"` (uniform multiplicative damping
 across all modes of the controlled branch). Positive kicks always act on the
 forced shell only.
 
-The seed determines independent startup and phase streams. Every actual forcing
-event consumes one phase draw per mode, including damping and zero-gain events;
-pending intervals consume none. Event CSVs record draw hashes, phase statistics,
-and actual linear/quadratic work. The existing `forcing_history` and
-`restore_forcing_history` APIs serialize the RNG and phase history as well as the
-pending interval. Restoring these requires the same configuration and saved
-fields; this does not add a whole-simulation restart facility.
+The seed determines independent startup and phase streams.
+`template_increment_phase` uses its own phase streams. Each forcing event draws one angle per mode,
+including damping and zero-gain events. Pending intervals consume no draws.
+The event CSV records draw hashes, phase statistics and actual linear and
+quadratic work. For template increments, `phase_overlap` measures the residual
+after projection. Its sign never selects the kick. Use `forcing_history` and
+`restore_forcing_history` with the same fields and configuration to reproduce
+the RNG state, phase history and pending interval.
 
 `kz_indices` must be sorted, unique positive integers below the Nyquist plane and
-inside the dealias mask. They share **one branch target or power**, not a full
-target per plane. Startup template energy is divided equally across planes.
-For positive random increments, each plane has equal direction energy before
-the single aggregate work solve; actual injected work can differ by plane.
+inside the dealias mask. They share **one branch target or power**. Startup
+template energy is divided equally across planes. Individual planes can lose
+energy during a positive branch kick.
 Perpendicular-shell feedback still counts every transverse mode and retained
 parallel plane only once. Positive rFFT harmonics include their negative
 conjugates through the usual factor of two.
@@ -514,8 +556,9 @@ conjugates through the usual factor of two.
 `kz_index` remains the reference for the controller's default timescale/rate
 settings. For example, `kz_index = 1, kz_indices = [5]` forces only harmonic 5
 without changing those reference defaults. `report_parallel_planes` adds
-zero-plane/actuator-plane energies and, for random increments, per-plane work;
-it does not change amplitude feedback or the forced modes.
+zero-plane and actuator-plane energies and, for both additive models, per-plane
+work. For template increments the reported direction norms include the
+projection. Turning on reporting leaves feedback and actuation unchanged.
 
 ### Dissipation
 

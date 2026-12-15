@@ -36,12 +36,14 @@ def test_invalid_root_inputs(args):
         signed_amplitude(*args)
 
 
+@pytest.mark.parametrize("model", ["random_increment_phase", "template_increment_phase"])
 @pytest.mark.parametrize("equation", ["alfvenic", "s09", "low_beta_stratified"])
 @pytest.mark.parametrize("precision", ["float32", "float64"])
 @pytest.mark.parametrize("branch", ["plus", "minus"])
-def test_positive_increment_work_and_branch_isolation(equation, precision, branch, production_backend):
-    state, control = context(configuration(backend=production_backend,
-        precision=precision, equation=equation, power=True))
+def test_positive_increment_work_and_branch_isolation(model, equation, precision, branch, production_backend):
+    cfg = configuration(backend=production_backend, precision=precision,
+                        equation=equation, power=True, model=model)
+    state, control = context(cfg)
     backend, eq = state.backend, control.equation
     eps = np.finfo(precision).eps
     opposite = "minus" if branch == "plus" else "plus"
@@ -57,7 +59,18 @@ def test_positive_increment_work_and_branch_isolation(equation, precision, branc
     assert post == pytest.approx(pre*math.exp(.04), rel=32*eps)
     assert report["phase_actual_work_f"] == pytest.approx(post-pre, abs=32*np.finfo(float).eps*pre)
     assert abs(report["phase_work_identity_error_f"]) < 32*np.finfo(float).eps*pre
-    assert report["phase_signed_amplitude"]*report["phase_overlap"] >= 0
+    # Keep both phase models and the two branches on independent streams.
+    offset = 2 if model == "random_increment_phase" else 4
+    streams = np.random.SeedSequence(cfg.forcing_seed).spawn(6)
+    rng = np.random.default_rng(streams[offset if branch == "plus" else offset + 1])
+    theta = rng.uniform(-np.pi, np.pi, control.mode_count)
+    assert report["phase_raw_sha256"] == hashlib.sha256(theta.tobytes()).hexdigest()
+    if model == "random_increment_phase":
+        assert report["phase_signed_amplitude"]*report["phase_overlap"] >= 0
+    else:
+        assert report["phase_signed_amplitude"] > 0
+        assert abs(report["phase_overlap"]) < 16*eps
+        assert abs(report["phase_linear_work_f"]) < 32*eps*pre
     assert 0 < report["phase_negative_modal_work_fraction"] < 1
     assert report["phase_delta_rms"] > 0
     np.testing.assert_allclose(backend.to_numpy(eq.forcing_branch_values(
@@ -73,9 +86,10 @@ def test_positive_increment_work_and_branch_isolation(equation, precision, branc
             np.testing.assert_array_equal(actual, whole[name])
 
 
+@pytest.mark.parametrize("model", ["random_increment_phase", "template_increment_phase"])
 @pytest.mark.parametrize("precision", ["float32", "float64"])
-def test_zero_identity_damping_parity_and_event_draw_schedule(precision, production_backend):
-    config = configuration(backend=production_backend, precision=precision, both=False)
+def test_zero_identity_damping_parity_and_event_draw_schedule(model, precision, production_backend):
+    config = configuration(backend=production_backend, precision=precision, both=False, model=model)
     state, control = context(config)
     plain = deepcopy(config)
     plain.controlled_shell.phase_model = "none"
@@ -136,10 +150,11 @@ def test_legacy_gain_arithmetic_and_explicit_singleton_parity(model, precision, 
             assert actual == expected.backend.to_numpy(expected[name]).tobytes()
 
 
+@pytest.mark.parametrize("model", ["random_increment_phase", "template_increment_phase"])
 @pytest.mark.parametrize("planes", [None, [1, 2, 3, 4, 5], [5]])
 @pytest.mark.parametrize("precision", ["float32", "float64"])
-def test_json_history_restores_pending_interval_rng_and_final_flush(planes, precision, production_backend):
-    config = configuration(planes=planes, precision=precision, backend=production_backend, report=True)
+def test_json_history_restores_pending_interval_rng_and_final_flush(model, planes, precision, production_backend):
+    config = configuration(planes=planes, precision=precision, backend=production_backend, report=True, model=model)
     state, control = context(config)
     core.advance(control, state, .01, .01)
     assert core.advance(control, state, .002, .012) == []

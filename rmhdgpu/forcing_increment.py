@@ -1,4 +1,4 @@
-"""Full-circle random additive forcing on the compact controlled actuator.
+"""Additive forcing from the evolving field or a fixed energy template.
 
 Only positive controller gains use a random direction. Negative gains retain
 baseline real multiplication, and zero gain does not touch the fields. The
@@ -11,7 +11,8 @@ import numpy as np
 
 MODEL = "random_increment_phase"
 ORTHOGONAL_MODEL = "orthogonal_template_phase"
-MODELS = frozenset({MODEL, ORTHOGONAL_MODEL})
+TEMPLATE_MODEL = "template_increment_phase"
+MODELS = (MODEL, ORTHOGONAL_MODEL, TEMPLATE_MODEL)
 
 
 def _orthogonal_template_direction(control, branch, before, old, weights, angles, shell):
@@ -99,6 +100,7 @@ def apply(control, state, branch, event, before):
     before/after coefficients remain authoritative for all existing work hooks.
     """
     backend, xp = control.backend, control.backend.xp
+    model = control.settings.phase_model
     theta = control.phase_rng[branch].uniform(-np.pi, np.pi, control.mode_count)
     record = control.phase_history[branch]
     record["draws"] += 1
@@ -107,17 +109,28 @@ def apply(control, state, branch, event, before):
     power = weights*abs(old)**2
     shell = math.fsum(power)
     if not math.isfinite(shell) or shell <= 0:
-        raise ValueError("Random-increment actuator has no positive finite norm.")
+        raise ValueError(f"{model} actuator has no positive finite norm.")
     g = event["log_gain"]
     if not math.isfinite(g):
-        raise ValueError("Nonfinite random-increment controller log gain.")
+        raise ValueError(f"Nonfinite {model} controller log gain.")
     alpha = overlap = direction_norm = None
     native_direction = None
     amplitude = applied_amplitude = 0.0
     if g > 0:
         angles = backend.asarray(theta, dtype=control.grid.real_dtype)
-        if control.settings.phase_model == ORTHOGONAL_MODEL:
+        projected = model == TEMPLATE_MODEL
+        if model == ORTHOGONAL_MODEL:
             direction = _orthogonal_template_direction(control, branch, before, old, weights, angles, shell)
+        elif projected:
+            # Scale the fixed template to the configured startup energy,
+            # keeping the direction in field units and b dimensionless.
+            template = math.sqrt(control.native[branch]["startup_f"]) * control.templates[branch]
+            direction = template*xp.exp(1j*angles)
+            # Only the real overlap does work. Project once over all planes
+            # so the independent quadrature component remains available.
+            raw = backend.to_numpy(direction).astype(np.complex128)
+            coefficient = math.fsum(weights*np.real(np.conj(old)*raw))/shell
+            direction -= backend.asarray(coefficient, dtype=control.grid.real_dtype)*before
         else:
             direction = before*xp.exp(1j*angles)
             if len(control.kz_indices) > 1:
@@ -127,7 +140,18 @@ def apply(control, state, branch, event, before):
         direction_norm = math.fsum(weights*abs(native_direction)**2)
         overlap = math.fsum(weights*np.real(np.conj(old)*native_direction))/shell
         alpha = direction_norm/shell
-        amplitude = signed_amplitude(g, overlap, alpha)
+        if projected:
+            # The measured residual overlap is roundoff. Never let its sign
+            # select a different kick in another precision or on another backend.
+            if not math.isfinite(alpha) or alpha <= 0:
+                raise ValueError("Projected template direction has no positive finite norm.")
+            amplitude = math.sqrt(math.expm1(2*g)/alpha)
+            # A finite host root can overflow when cast for the native update.
+            dtype = np.dtype(control.grid.real_dtype)
+            if not math.isfinite(amplitude) or amplitude > float(np.finfo(dtype).max):
+                raise ValueError(f"Projected template amplitude exceeds the finite range of {dtype}.")
+        else:
+            amplitude = signed_amplitude(g, overlap, alpha)
         # Cast the scalar once; all applied array arithmetic stays native.
         applied_amplitude = float(np.asarray(amplitude, dtype=control.grid.real_dtype))
         after = before + backend.asarray(amplitude, dtype=control.grid.real_dtype)*direction
@@ -199,40 +223,41 @@ def history(control):
 
 
 def restore(control, saved):
+    model = control.settings.phase_model
     states, records = saved.get("phase_rng_states"), saved.get("phase_history")
     branches = set(control.settings.branches)
     if not isinstance(states,dict) or set(states)!=branches:
-        raise ValueError("Random-increment restart requires every random-generator state.")
+        raise ValueError(f"{model} restart requires every random-generator state.")
     if not isinstance(records,dict) or set(records)!=branches:
-        raise ValueError("Random-increment restart requires every phase history.")
+        raise ValueError(f"{model} restart requires every phase history.")
     validated = {}
     for branch,r in records.items():
         out = {}
         for key in ("draws","injection_events","damping_events","zero_events"):
             value=r[key]
             if isinstance(value,bool) or not isinstance(value,int) or value<0:
-                raise ValueError("Invalid random-increment event count.")
+                raise ValueError(f"Invalid {model} event count.")
             out[key]=value
         if out["draws"] != sum(out[k] for k in ("injection_events","damping_events","zero_events")):
-            raise ValueError("Inconsistent random-increment event counts.")
+            raise ValueError(f"Inconsistent {model} event counts.")
         if out["draws"] != saved["event_count"]:
-            raise ValueError("Random-increment draw count disagrees with forcing events.")
+            raise ValueError(f"{model} draw count disagrees with forcing events.")
         for key in ("phase","qv","valid_events"):
             a=np.asarray(r[key])
             if a.shape!=(control.mode_count,) or not np.isfinite(a).all():
-                raise ValueError("Invalid random-increment phase history.")
+                raise ValueError(f"Invalid {model} phase history.")
             if key in {"qv","valid_events"} and np.any(a<0):
-                raise ValueError("Negative random-increment phase history.")
+                raise ValueError(f"Negative {model} phase history.")
             if key=="valid_events" and (np.any(a!=np.floor(a)) or np.any(a>out["draws"])):
-                raise ValueError("Invalid phase validity counts.")
+                raise ValueError(f"Invalid {model} phase validity counts.")
             out[key]=a.astype(np.int64 if key=="valid_events" else np.float64)
         validated[branch]=out
     for branch,rng in control.phase_rng.items():rng.bit_generator.state=states[branch]
     control.phase_history=validated
 
 
-def metadata(phase_model=MODEL):
-    if phase_model == ORTHOGONAL_MODEL:
+def metadata(model=MODEL):
+    if model == ORTHOGONAL_MODEL:
         return dict(
             raw_direction="u_raw_k = sqrt(E_shell) |T_k| exp(i theta_k) with equal modal template energy w_k |T_k|^2 = 1/N_modes, then u = u_raw - (Re<a, u_raw>/<a,a>) a so Re<a, u> = 0",
             positive_gain="Orthogonalized additive kick: c = Re<a,u>/<a,a> ~ 0, alpha = <u,u>/<a,a>; b = signed_amplitude(g, c, alpha) ~ sqrt(expm1(2g)/alpha); a_new = a + b*u",
@@ -246,7 +271,7 @@ def metadata(phase_model=MODEL):
             modal_work="Equal-energy template amplitudes with zero net linear overlap prevent multiplicative single-mode condensation while matching exact shell work",
             inactive_legacy_setting="phase_angle_max applies only to fixed_gain_angle; this model always draws the full circle",
         )
-    return dict(
+    result = dict(
         raw_direction="u_k=a_k exp(i theta_k), independent theta_k uniform[-pi,pi] before global energy-control sign",
         positive_gain="alpha=<u,u>/<a,a>, c=Re<a,u>/<a,a>; b=sign_plus(c)*expm1(2g)/(|c|+sqrt(c*c+alpha*expm1(2g))); a_new=a+b*u",
         negative_gain="Unchanged phase-none real multiplicative damping; no random increment",
@@ -259,3 +284,11 @@ def metadata(phase_model=MODEL):
         modal_work="Individual modal work can be negative during positive shell-total injection",
         sign_conditioning="Global sign b conditions applied increment phases; post-control phases are not unconditioned independent uniform noise",
         inactive_legacy_setting="phase_angle_max applies only to fixed_gain_angle; this model always draws the full circle")
+    if model == TEMPLATE_MODEL:
+        result.update(
+            raw_direction="v_k=T_k exp(i theta_k), fixed equal-energy template T=sqrt(startup_f) times the unit-energy startup template and independent uniform theta_k in [-pi,pi]",
+            positive_gain="c=Re<a,v>/<a,a> in the native energy metric, u=v-c*a, alpha=<u,u>/<a,a>, b=sqrt(expm1(2g)/alpha), a_new=a+b*u",
+            streams="SeedSequence(forcing_seed).spawn(6) with PCG64 streams 4/5 for plus/minus and startup streams 0/1 unchanged",
+            phase_statistics="Actual changes in phase, with per-mode quadratic variation and valid-event counts in forcing_history",
+            sign_conditioning="Nonnegative b. phase_overlap measures the rounded residual after projection and never selects the sign.")
+    return result

@@ -2,7 +2,9 @@
 
 Each figure has one curve per saved time, coloured by time, on log-log axes,
 with a k_perp^(-5/3) guide through the middle of the last curve. The y axis
-spans at most `--y-span-decades` decades below the largest value.
+spans at most `--y-span-decades` decades below the largest value. The
+`heating_total` spectrum (dissipative energy loss per shell) gets no guide and
+a symlog y axis if any value is negative.
 
 Reads `spectra.csv` (long format: time, step, quantity, kperp, value) and
 writes RUN_DIRECTORY/spectra_plots/<quantity>.png unless `--output-dir` is
@@ -94,22 +96,32 @@ def main(argv=None):
     saved = []
     for quantity in quantities:
         fig, ax = plt.subplots(figsize=(6.5, 4.8))
+        # heating_total is minus the signed dissipative dE/dt per shell, not an
+        # energy, so it is not guaranteed positive: keep its sign on a symlog
+        # axis when any value is negative, and leave out the k^-5/3 energy guide.
+        heating = quantity == "heating_total"
+        signed = heating and any(np.any(values < 0.0) for _, values in spectra[quantity].values())
+        if signed:
+            largest = max(float(np.max(np.abs(values))) for _, values in spectra[quantity].values())
+            ax.set_xscale("log")
+            ax.set_yscale("symlog", linthresh=max(largest * 1e-6, np.finfo(float).tiny))
         ymax = 0.0
         for time in sorted(spectra[quantity]):
             kperp, values = spectra[quantity][time]
-            positive = (kperp > 0.0) & (values > 0.0)
-            if np.any(positive):
-                ymax = max(ymax, float(np.max(values[positive])))
-            ax.loglog(kperp[positive], values[positive], color=cmap(time_norm(time)))
+            keep = (kperp > 0.0) & (np.isfinite(values) if signed else values > 0.0)
+            if np.any(keep):
+                ymax = max(ymax, float(np.max(values[keep])))
+            plot = ax.plot if signed else ax.loglog
+            plot(kperp[keep], values[keep], color=cmap(time_norm(time)))
 
-        guide = guide_line(*spectra[quantity][max(spectra[quantity])], slope=-5.0 / 3.0)
+        guide = None if heating else guide_line(*spectra[quantity][max(spectra[quantity])], slope=-5.0 / 3.0)
         if guide is not None:
             ax.loglog(*guide, color="0.55", ls=":", label=r"$k_\perp^{-5/3}$")
             ax.legend()
-        if args.y_span_decades > 0.0 and ymax > 0.0:
+        if not signed and args.y_span_decades > 0.0 and ymax > 0.0:
             ax.set_ylim(ymax / 10.0 ** args.y_span_decades, ymax)
         fig.colorbar(ScalarMappable(norm=time_norm, cmap=cmap), ax=ax, label="time")
-        ax.set(xlabel=r"$k_\perp$", ylabel=r"$E(k_\perp)$")
+        ax.set(xlabel=r"$k_\perp$", ylabel="signed energy loss per shell" if heating else r"$E(k_\perp)$")
 
         fig.suptitle(f"{run_name(run_dir)}: spectrum of {LABELS.get(quantity, quantity)}")
         output = output_dir / f"{quantity}.png"

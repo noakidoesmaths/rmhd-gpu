@@ -643,17 +643,18 @@ def total_energy_stratification_rhs(state: State, grid: Any, backend: Any, param
 
     return db_prl_avg * db_prl_weight + du_prl_avg * du_prl_weight + drho_avg * drho_weight
 
-def total_energy_dissipation_rhs(
+def total_energy_dissipation_modal_density(
     state: State,
     grid: Any,
     backend: Any,
     linear_ops: dict[str, Any],
     params: Any,
-) -> float:
+) -> Any:
     """
-    Return the signed dissipative contribution to `d_t E`.
+    Return the signed modal dissipative `d_t E`, from the active operators.
 
-    Sign convention:
+    Shared by the scalar budget term and the `heating_total` spectrum, before
+    rFFT weights and volume normalization. Sign convention:
 
     `d_t E = forcing + other_terms + dissipation`
 
@@ -680,6 +681,19 @@ def total_energy_dissipation_rhs(
         * (linear_ops["db_par"] - linear_ops["drho"])
         * xp.real(xp.conj(s_hat) * state["db_par"])
     )
+    return density_hat
+
+
+def total_energy_dissipation_rhs(
+    state: State,
+    grid: Any,
+    backend: Any,
+    linear_ops: dict[str, Any],
+    params: Any,
+) -> float:
+    """Return the signed dissipative contribution to `d_t E`."""
+
+    density_hat = total_energy_dissipation_modal_density(state, grid, backend, linear_ops, params)
     return modal_average(density_hat, grid, backend)
 
 
@@ -863,6 +877,11 @@ def compute_equation_scalar_diagnostics(
                 dealias_mask=dealias_mask,
             )
         )
+    # Instantaneous dissipative loss from the active operators; it must match
+    # the sum of the `heating_total` spectrum, so take it before any
+    # interval-mean or extra RHS terms replace the budget's dissipation entry.
+    if linear_ops is not None:
+        diagnostics["heating_total"] = -total_energy_dissipation_rhs(state, grid, backend, linear_ops, params)
 
     budgets = compute_conserved_quantity_budgets(
         state,

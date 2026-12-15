@@ -82,7 +82,9 @@ def diagnostics(control, state, branch):
 
 
 def metadata(control):
-    return dict(reference_harmonic=control.settings.kz_index,
+    from rmhdgpu.forcing_increment import TEMPLATE_MODEL
+
+    result = dict(reference_harmonic=control.settings.kz_index,
         actuator_harmonics=list(control.kz_indices),
         order="parallel plane first, then the original transverse lattice order",
         total_target="One branch target over the union, never a separate target per actuator plane",
@@ -94,3 +96,8 @@ def metadata(control):
         measurement="Perpendicular-shell feedback uses unique transverse indices and all retained kz exactly once",
         work_partition="Sparse FP64 contractions of actual native before/after fields; aggregate accepted-step work retains its original reduction",
         report_parallel_planes=control.settings.report_parallel_planes)
+    if control.settings.phase_model == TEMPLATE_MODEL:
+        result.update(
+            positive_direction="Equal startup energy per plane and independent full-circle phases before one real projection against the field over the actuator union. Reported direction norms are measured after projection.",
+            applied_work="One nonnegative amplitude supplies the requested aggregate energy increment. Individual plane work may differ or be negative.")
+    return result
