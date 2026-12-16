@@ -4,7 +4,7 @@
 # gradients some of the injected z+ also leaks linearly into z- and the
 # compressive fields. Try a few tau_F values to see which holds the amplitude.
 title = "Nokia rho controlled forcing: target amplitude"
-output_dir = "Kp0/init_ener_1.0"
+output_dir = "Kp0/init_ener_2.89_Krho_0.5"
 
 [equations]
 type = "inhomogeneous_rmhd_rho"
@@ -16,10 +16,10 @@ Ny = 32
 Nz = 32
 
 [time]
-tmax = 200.0
+tmax = 100.0
 dt_init = 1.0e-3
 use_variable_dt = true
-cfl_number = 0.3
+cfl_number = 0.2
 
 [output]
 t_out_scal = 0.02
@@ -31,12 +31,14 @@ backend = "scipy_cpu"
 
 [runtime]
 progress_output_every = 100
-project_kpar0 = false
+project_kx0 = false
+project_ky0 = false
+project_kpar0 = true
 
 [physics]
 vA = 1.0
 cs2_over_vA2 = 0.1
-K_rho0 = 1.0
+K_rho0 = 0.5
 g = 0.0
 K_p0 = 0.0
 
@@ -50,20 +52,20 @@ n_min_prl = 1.0
 n_max_prl = 3.0
 alpha = 4.67
 alpha_prl = 1.67
-init_energy = 1.0
+init_energy = 4.0
 seed = 1
 exclude_kpar0 = false
 
 
 [dissipation]
 mode = "auto"
-n_perp = 3
-n_par = 3
+n_perp = 4
+n_par = 4
 nu_par = 0.0
-kd_fraction = 0.8
+kd_fraction = 0.55
 shell_half_width = 0.5
 update_every = 10
 smooth_factor = 0.2
-nu_min = 1.0e-8
+nu_min = 1.0e-12
 nu_max = 1.0
 max_update_factor = 2.0

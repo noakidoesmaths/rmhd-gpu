@@ -128,10 +128,16 @@ def test_main_writes_figure_and_summary(tmp_path, monkeypatch):
     output.unlink()
     output.with_suffix(".csv").unlink()
 
-    # Default panels: V_rho and V_psi, both against chi_A, symlog since some ratios are negative.
+    # Both original fluxes use symlog since some ratios are negative.
     fig = figures[0]
     assert "t in [1, end]" in fig.get_suptitle()
-    ax_rho, ax_psi = fig.axes
+    ax_rho, ax_psi, ax_a, ax_amp, ax_corr = fig.axes
+    assert ax_corr.get_yscale() == "linear"
+    for ax in (ax_a, ax_amp, ax_corr):
+        np.testing.assert_allclose(ax.lines[0].get_xdata(), [2.0] * 3)
+    assert float(rows["runs/down"]["V_rho_A"]) == pytest.approx(0.5)
+    assert float(rows["runs/down"]["A_rho"]) == pytest.approx((14 / 3) / 0.0125)
+    assert float(rows["runs/down"]["r_rho_u"]) == pytest.approx(-0.025 * (0.5 + 0.25 + 0.125) / 3)
     for ax in (ax_rho, ax_psi):
         assert ax.get_xscale() == "log" and ax.get_yscale() == "symlog"
         np.testing.assert_allclose(ax.lines[0].get_xdata(), [2.0] * 3)
@@ -191,3 +197,15 @@ def test_zero_projection_has_undefined_density_ratio(tmp_path):
         **BASE_COLUMNS, "w_plus_align": [0.0] * 4, "V_rho_x": [0.0] * 4,
     })
     assert np.isnan(closure.read_run(run_dir)["V_rho_normalized"])
+
+
+def test_new_panels_use_window_and_signed_velocity(tmp_path):
+    columns = {**BASE_COLUMNS, "k_prl_plus": [0, 1, 2, 0],
+               "w_minus": [0.1] * 4, "V_rho_x": [0, -0.5, 1, 0]}
+    run = write_run(tmp_path / "mixed", columns)
+    assert np.isnan(closure.read_run(run)["r_rho_u"])
+    run = write_run(run, {**columns, "u_x_rms": [1, 0.5, 1, 1]})
+    point = closure.read_run(run, tmin=1, tmax=2)
+    assert point["V_rho_A"] == pytest.approx(0.25 / (F_RHO * 0.375))
+    assert point["r_rho_u"] == pytest.approx((-0.5 + 0.25) / 2)
+    assert np.isnan(closure.read_run(run, tmin=0)["V_rho_A"])

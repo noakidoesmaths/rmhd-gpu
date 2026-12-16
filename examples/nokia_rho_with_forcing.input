@@ -4,7 +4,7 @@
 # gradients some of the injected z+ also leaks linearly into z- and the
 # compressive fields. Try a few tau_F values to see which holds the amplitude.
 title = "Nokia rho controlled forcing: target amplitude"
-output_dir = "forcing_with_g/g_0.1/pressure_eq_magnetic/density_eq_diss_total"
+output_dir = "forcing_with_g/g_0.1/pressure_eq_magnetic/density_eq_diss_total_template_increment"
 
 [equations]
 type = "inhomogeneous_rmhd_rho"
@@ -73,7 +73,7 @@ k_sigma_max = 3
 kz_index = 1
 branches = ["plus"]
 min_forced_modes = 8
-phase_model = "orthogonal_template_phase"
+phase_model = "template_increment_phase"
 # log_gain_target = 0.05
 # log_gain_warn = 0.1
 
