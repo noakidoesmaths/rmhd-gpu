@@ -129,7 +129,7 @@ Cadences are in simulation time units:
 Outputs are:
 
 - `scalar_diagnostics.csv`: one row per output time, with `time`, `step`, scalar quantities, and saved budget terms
-- `spectra.csv`: tidy/long CSV with columns `time`, `step`, `quantity`, `kperp`, `value`
+- `spectra.csv`: tidy/long CSV with columns `time`, `step`, `quantity`, `kperp`, `value`. The inhomogeneous sets also save the fluxes across the background gradient split by eddy size: `V_rho_x`, `V_psi_x_db_par` and `V_psi_x_du_par`. These can be negative, and each sums over `kperp` to the column of the same name in `scalar_diagnostics.csv`
 - `energy_flux.csv` (written every `t_out_flux`, same long format as the spectra): the scale-by-scale energy budget. For each energy partition (`total`, `z_plus`, `z_minus`, and per-field energies such as `drho` in the inhomogeneous sets), it saves the rate each kind of term changes that energy in each `k_perp` shell: `nonlinear_<partition>` (the transfer `T(k)` by the Poisson brackets, which sums to zero over `k`), `linear_<partition>` (background gradients, gravity and `d_z` terms) and `dissipation_<partition>`. Forcing kicks and the `project_*` mode projections are not included (their totals are in `scalar_diagnostics.csv`). The energy flux through `k_perp = K` is `Pi(K) = -sum_{k<K} T(k)`; `vis/plot_energy_flux.py` plots it. How it is computed is explained in `rmhdgpu/diagnostics/energy_flux.py`
 - `spectra_2d.csv` (written every `t_out_spec2d`): the two-dimensional energy spectrum `E(k_perp, k_par)`, long format with columns `time`, `step`, `quantity`, `kperp`, `kprl`, `value`. `k_perp` shells are those of `spectra.csv` and `k_par = |kz|` takes the values of `spectra_prl.csv`, so summing over `kprl` gives `E(k_perp)` and summing over `kperp` gives `E(k_par)`. The quantities are the energy partitions of `energy_flux.csv`: `total` and `z_plus`/`z_minus` (weight `(1/4) k_perp^2 |phi -/+ psi|^2`, so `z_plus + z_minus = u_perp + b_perp`) for every equation set, plus the per-field energies in the inhomogeneous sets. In the `alfvenic`, `s09` and `low_beta_stratified` sets `spectra.csv` uses a `1/2` weight for `z_plus`/`z_minus`, twice this file's. `vis/plot_spectrum_2d.py` plots it. Details are in `rmhdgpu/diagnostics/spectra_2d.py`
 - `z_profiles.csv` (inhomogeneous sets only, written every `t_out_prof`): the same long format with a `z` column, holding perpendicular averages `<.>_perp(z)` of the energy reservoirs and their local budget terms. For each of the six energies it also has `<energy>_dt`, the instantaneous `d_t W(z)` from the right-hand side, and `<energy>_<term>` for every term (including `w_plus_transport = -vA d_z W+`), so each local budget can be checked at every z
@@ -750,6 +750,7 @@ python vis/plot_energy_terms.py RUN_DIRECTORY --tmin 200 --output figs/terms.png
 | `plot_energy_terms.py` | window-averaged size of each budget term, as bars with block errors | `scalar_diagnostics.csv` |
 | `plot_energy_flux.py` | the nonlinear flux `Pi(K)/eps`, to test for a cascade | `energy_flux.csv` |
 | `plot_dcf_ccr_acr.py` | the DCF, CCR and ACR heating channels against time (`--average`) | `scalar_diagnostics.csv`, `input_copy.input` |
+| `plot_net_heating.py` | true net heating `Q_net = Q_CCR + Q_DCF + Q_ACR` against `D_tot - Y_th` (time series, multi-run rates, and channel shares; `--panels`) | `scalar_diagnostics.csv`, `input_copy.input` |
 | `plot_z_profiles.py` | `(t, z)` maps of the perpendicular averages | `z_profiles.csv` |
 | `plot_z_rms_terms.py` | size (rms over `z`) of each term of the local-in-z budgets | `z_profiles.csv` |
 | `plot_local_budget_signs.py` | gain and loss of each local budget term, one figure per energy (`--energy`) in `local_budget_signs/`, with `N^2` in the title | `z_profiles.csv` |
@@ -763,7 +764,9 @@ python vis/plot_energy_terms.py RUN_DIRECTORY --tmin 200 --output figs/terms.png
 | `plot_slaved_projection.py` | measured compressive amplitudes against the slaving estimate (Eq. 47) | `scalar_diagnostics.csv`, `input_copy.input` |
 | `plot_zplus_heating.py` | DCF and CCR loss of `z+` against their closure estimates (Eqs. 69, 75) | `scalar_diagnostics.csv`, `input_copy.input` |
 | `plot_buoyancy_mechanism.py` | sketch and measured rates of the buoyancy mechanism | `scalar_diagnostics.csv`, `input_copy.input` |
-| `plot_flux_closure.py` | window-averaged flux closures against `chi_A`, one point per run (`--panels`) | several runs |
+| `plot_flux_time.py` | the fluxes `V_rho_x` and `V_psi_x` against time with their closure estimates (Eqs. 80, 85), and `V_psi_x` split into its `db_par` and `du_par` parts, for one run (`--average`) | `scalar_diagnostics.csv`, `input_copy.input` |
+| `plot_flux_spectra.py` | which `k_perp` carry `V_rho_x` and the two parts of `V_psi_x`: time-averaged flux per shell and its running total, against both `1/l_perp` definitions | `spectra.csv`, `scalar_diagnostics.csv`, `input_copy.input` |
+| `plot_flux_closure.py` | window-averaged flux closures and density lifetime (`T_rho`) against `chi_A`, one point per run (`--panels`) | several runs |
 | `plot_slaved_gradient_scan.py` | saturated rms against background drive across a scan, one figure per field (`--fields`) | several runs |
 
 [`vis/run_quantities.py`](vis/run_quantities.py) is not a plot: it is the one place the
@@ -775,6 +778,12 @@ from vis.run_quantities import load_run
 run = load_run("RUN_DIRECTORY")
 run.q_dcf, run.q_dcf_predicted
 ```
+
+`plot_flux_time.py`, `plot_flux_closure.py` and `plot_zplus_heating.py` take
+`--eta-turb isotropic` to use the paper's `eta_turb = z+ l_perp/4` in the flux and DCF
+estimates. The default, `--eta-turb measured`, is `l_perp z+_x^2/(2 z+)` with the
+measured `z+_x`; the two agree when `z+` is isotropic. From Python:
+`load_run(..., eta_mode="isotropic")`.
 
 Example budget check:
 
@@ -944,3 +953,5 @@ If `which python` points to `/opt/spack/...`, the wrong Python is active.
 ### Codex on Aoraki
 
 Codex CLI can be run from an interactive Aoraki session like any other terminal tool. Run it only after the environment is activated so imports, CuPy detection, and tests match the actual cluster environment.
+
+Start any AI coding agent inside a Slurm allocation (`srun --pty` or VS Code Remote), not on the login node, and stay with it while it works. See the [Otago guidance on AI coding agents](https://researchcomputing.otago.ac.nz/general/guidelines/ai_agents/) and the agent rules in `AGENTS.md`.

@@ -121,6 +121,10 @@ LABELS = {
     "acr_g": r"ACR, gravity ($g V_{\rho,x}$)",
     "acr_B": r"ACR, magnetic ($-v_A^2 \mathcal{K}_{B0} V_{\psi,x}$)",
     "acr_th": "ACR, thermal",
+    # Fluxes across the background gradient.
+    "V_rho_x": r"$V_{\rho,x} = \langle(\delta\rho/\rho_0)\,\delta u_x\rangle$",
+    "V_psi_x_db_par": r"$\langle(\delta B_\parallel/B_0)\,\delta u_x\rangle$, part of $V_{\psi,x}$",
+    "V_psi_x_du_par": r"$-\langle(\delta u_\parallel/v_A)\,\delta B_x/B_0\rangle$, part of $V_{\psi,x}$",
 }
 
 

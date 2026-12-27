@@ -199,3 +199,14 @@ def test_cli_needs_the_input_file_and_the_alignment_column(tmp_path, columns):
     (run_dir / "input_copy.input").unlink()
     with pytest.raises(SystemExit):
         heating.main([str(run_dir)])
+
+
+def test_isotropic_eta_turb_option(tmp_path, columns):
+    """--eta-turb isotropic ignores the measured alignment in the DCF estimate."""
+    columns["w_plus_align"] = np.array([0.1, 0.5, 1.0])
+    run_dir = write_run(tmp_path / "run", columns)
+    np.testing.assert_allclose(load_run(run_dir, fields=(), eta_mode="isotropic").q_dcf_predicted, DCF_ISOTROPIC)
+    output = tmp_path / "heating.png"
+    assert heating.main([str(run_dir), "--eta-turb", "isotropic", "--tail-fraction", "1",
+                         "--output", str(output)]) == output
+    assert output.is_file()

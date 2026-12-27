@@ -44,6 +44,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from rmhdgpu.diagnostics.spectra import perpendicular_shell_spectrum
 from rmhdgpu.fourier_diagnostics import modal_average, modal_inner_product_average
 from rmhdgpu.operators import dy, dz, poisson_bracket
 
@@ -78,6 +79,10 @@ CHANNEL_SCALAR_DIAGNOSTIC_INFO = {
     "w_minus_align": "rms(z-_x)/rms(|z-|).",
     "u_perp_rms": "rms(|u_perp|) = sqrt(<|grad_perp phi|^2>); divide by vA for delta u_perp/vA.",
     "b_perp_rms": "rms(|b_perp|) = sqrt(<|grad_perp psi|^2>), Alfven units; divide by vA for delta B_perp/B_0.",
+    "u_x_rms": (
+        "rms(delta u_x), the velocity along the background gradient, including both z+ and z-. "
+        "V_rho_x / (drho_rms u_x_rms) is the density-velocity correlation coefficient."
+    ),
     "V_rho_x": (
         "x component of V_rho = <(delta rho/rho_0) delta u_perp> (paper Eq. 79), the density flux "
         "across the background gradient; the closure predicts V_rho_x ~ eta_turb F_rho (Eq. 80). "
@@ -88,6 +93,11 @@ CHANNEL_SCALAR_DIAGNOSTIC_INFO = {
         "x component of V_psi = <(delta B_par/B_0) delta u_perp> - <(delta u_par/vA) delta B_perp/B_0> "
         "(paper Eq. 79), = <db_par u_x> - <du_par b_x>/vA; the closure predicts "
         "V_psi_x ~ eta_turb (F_u + vS^2/vA^2 F_B) (Eq. 85). Defined for every K_b0, unlike -acr_B/(vA^2 K_b0)."
+    ),
+    "V_psi_x_db_par": "The delta B_par part of V_psi_x, <db_par u_x>.",
+    "V_psi_x_du_par": (
+        "The delta u_par part of V_psi_x, -<du_par b_x>/vA, with its minus sign, so "
+        "V_psi_x = V_psi_x_db_par + V_psi_x_du_par."
     ),
     "q_dcf": (
         "DCF heating rate -(d_t W+)|_buoyancy = -(g/2) <drho z+_x>, instantaneous; "
@@ -274,6 +284,8 @@ def fluxes_and_channels(fields: ChannelFields, grid: Any, backend: Any, p: Any) 
 
         V_rho_x        = <drho u_x>                                   paper Eq. (79)
         V_psi_x        = <db_par u_x> - <du_par b_x>/vA               paper Eq. (79)
+        V_psi_x_db_par = <db_par u_x>                                 first part of V_psi_x
+        V_psi_x_du_par = -<du_par b_x>/vA                             second part, sign included
         V_rho_x_plus   = <drho z+_x>/2                                part carried by z+
         V_rho_x_minus  = <drho z-_x>/2                                part carried by z-
         d_t W+|_buoy   = g V_rho_x_plus     (minus this is q_dcf)
@@ -312,7 +324,9 @@ def fluxes_and_channels(fields: ChannelFields, grid: Any, backend: Any, p: Any) 
 
     # Paper Eq. (79). psi is in Alfven units, so delta B_x/B_0 = b_x/vA.
     V_rho_x = mean(drho, u_x)
-    V_psi_x = mean(db_par, u_x) - mean(du_par, b_x) / p.vA
+    V_psi_x_db_par = mean(db_par, u_x)
+    V_psi_x_du_par = -mean(du_par, b_x) / p.vA
+    V_psi_x = V_psi_x_db_par + V_psi_x_du_par
 
     # The part of V_rho_x carried by each wave.
     V_rho_x_plus = 0.5 * mean(drho, z_plus_x)
@@ -330,11 +344,13 @@ def fluxes_and_channels(fields: ChannelFields, grid: Any, backend: Any, p: Any) 
     w_s = p.cs2 * p.K_s / (p.gamma * (p.gamma - 1.0))
     acr_B = -p.vA**2 * p.K_b0 * V_psi_x
     acr_g = p.g * V_rho_x  # = w_plus_buoyancy + w_minus_buoyancy
-    acr_th = (p.vA**2 * p.K_p0 / p.gamma + w_s / p.chi) * mean(db_par, u_x) + w_s * V_rho_x
+    acr_th = (p.vA**2 * p.K_p0 / p.gamma + w_s / p.chi) * V_psi_x_db_par + w_s * V_rho_x
 
     return {
         "V_rho_x": V_rho_x,
         "V_psi_x": V_psi_x,
+        "V_psi_x_db_par": V_psi_x_db_par,
+        "V_psi_x_du_par": V_psi_x_du_par,
         "V_rho_x_plus": V_rho_x_plus,
         "V_rho_x_minus": V_rho_x_minus,
         "w_plus_buoyancy": w_plus_buoyancy,
@@ -343,6 +359,45 @@ def fluxes_and_channels(fields: ChannelFields, grid: Any, backend: Any, p: Any) 
         "acr_g": acr_g,
         "acr_th": acr_th,
     }
+
+
+def perpendicular_flux_spectra(
+    fields: ChannelFields,
+    grid: Any,
+    backend: Any,
+    p: Any,
+    *,
+    bin_width: float | None = None,
+) -> dict[str, Any]:
+    """Return the k_perp shell spectra of the fluxes, showing which eddy sizes carry them.
+
+    A box average is a sum over Fourier modes, <a b> = sum_k Re(conj(a_k) b_k)
+    (Parseval), so each flux of `fluxes_and_channels` can be split by k_perp:
+
+        V_rho_x        = <drho u_x>
+        V_psi_x_db_par = <db_par u_x>
+        V_psi_x_du_par = -<du_par b_x>/vA      (sign included)
+
+    The shells, normalization and rFFT weights are those of the energy spectra,
+    so each spectrum sums over its shells to the scalar column of the same
+    name, and the last two together to V_psi_x. Unlike an energy, a shell value
+    can have either sign. This is transport across the background gradient, not
+    the energy flux Pi(k) between scales (that is energy_flux.py).
+    """
+
+    u_x = -dy(fields.phi_hat, grid)
+    b_x = -dy(fields.psi_hat, grid)
+    modal_fluxes = {
+        "V_rho_x": (fields.drho_hat.conj() * u_x).real,
+        "V_psi_x_db_par": (fields.db_par_hat.conj() * u_x).real,
+        "V_psi_x_du_par": -(fields.du_par_hat.conj() * b_x).real / p.vA,
+    }
+    spectra: dict[str, Any] = {}
+    for name, modal_flux in modal_fluxes.items():
+        spectra["kperp"], spectra[name] = perpendicular_shell_spectrum(
+            modal_flux, grid, backend, bin_width=bin_width
+        )
+    return spectra
 
 
 # ---------------------------------------------------------------------------
@@ -561,6 +616,7 @@ def channel_scalar_diagnostics(
 
     fluxes = fluxes_and_channels(fields, grid, backend, p)
     z_plus_hat, z_minus_hat = elsasser_potentials(fields.phi_hat, fields.psi_hat)
+    u_x = -dy(fields.phi_hat, grid)
 
     return {
         "w_plus": elsasser_energy(z_plus_hat, grid, backend),
@@ -577,10 +633,13 @@ def channel_scalar_diagnostics(
         "w_minus_align": elsasser_x_alignment(z_minus_hat, grid, backend),
         "u_perp_rms": perp_gradient_rms(fields.phi_hat, grid, backend),
         "b_perp_rms": perp_gradient_rms(fields.psi_hat, grid, backend),
+        "u_x_rms": math.sqrt(max(modal_inner_product_average(u_x, u_x, grid, backend), 0.0)),
         # Only the x component is saved: every background gradient points
         # along x, so the closure predicts V_rho_y ~ 0 and V_rho_x ~ eta_turb F_rho.
         "V_rho_x": fluxes["V_rho_x"],
         "V_psi_x": fluxes["V_psi_x"],
+        "V_psi_x_db_par": fluxes["V_psi_x_db_par"],
+        "V_psi_x_du_par": fluxes["V_psi_x_du_par"],
         "q_dcf": -fluxes["w_plus_buoyancy"],
         "q_ccr_source": -fluxes["w_minus_buoyancy"],
         "N_sq": float(p.N_sq),

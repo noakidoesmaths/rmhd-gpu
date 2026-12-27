@@ -4,16 +4,16 @@
 # gradients some of the injected z+ also leaks linearly into z- and the
 # compressive fields. Try a few tau_F values to see which holds the amplitude.
 title = "Nokia rho controlled forcing: target amplitude"
-output_dir = "Kp0/init_ener_2.89_Krho_0.5"
+output_dir = "Kp0/init_ener_9.0"
 
 [equations]
 type = "inhomogeneous_rmhd_rho"
 mode = "nonlinear"
 
 [grid]
-Nx = 32
-Ny = 32
-Nz = 32
+Nx = 64
+Ny = 64
+Nz = 64
 
 [time]
 tmax = 100.0
@@ -23,7 +23,10 @@ cfl_number = 0.2
 
 [output]
 t_out_scal = 0.02
-t_out_spec = 0.5
+t_out_spec = 5.0
+t_out_spec2d = 5.0
+t_out_prof = 2.0
+t_out_flux = 0.0
 t_out_full = 0.0
 
 [backend]
@@ -35,10 +38,11 @@ project_kx0 = false
 project_ky0 = false
 project_kpar0 = true
 
+
 [physics]
 vA = 1.0
 cs2_over_vA2 = 0.1
-K_rho0 = 0.5
+K_rho0 = 3.0
 g = 0.0
 K_p0 = 0.0
 
@@ -46,21 +50,20 @@ K_p0 = 0.0
 type = "random_spectrum_one_wave"
 
 [initial_condition.parameters]
-n_min_perp = 1.0
-n_max_perp = 3.0
+n_min_perp = 3.0
+n_max_perp = 5.0
 n_min_prl = 1.0
 n_max_prl = 3.0
 alpha = 4.67
 alpha_prl = 1.67
-init_energy = 4.0
+init_energy = 9.0
 seed = 1
 exclude_kpar0 = false
 
-
 [dissipation]
 mode = "auto"
-n_perp = 4
-n_par = 4
+n_perp = 3
+n_par = 3
 nu_par = 0.0
 kd_fraction = 0.55
 shell_half_width = 0.5

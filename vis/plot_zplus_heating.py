@@ -13,6 +13,8 @@ steady state the forcing input is DCF + CCR (Squire et al., arXiv:2607.08036):
 
 z+_x = rms(z+_x) is the part of z+ along the background gradient. Every
 quantity comes from vis/run_quantities.py, which explains the estimates.
+--eta-turb isotropic uses the paper's eta_turb = z+_rms l_perp / 4 in Eq. (69);
+Eq. (75) does not contain eta_turb and is unchanged.
 Measured curves are solid and estimates dashed, DCF in the buoyancy colour and
 CCR in the dissipation colour. The shaded band is the averaging window: the
 last --tail-fraction of the run (0.4 by default), or [--tmin, --tmax].
@@ -50,7 +52,9 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import LPERP_LABELS, LPERP_PLAIN_LABELS, add_lperp_arg, load_run, time_window
+from vis.run_quantities import (
+    LPERP_LABELS, LPERP_PLAIN_LABELS, add_eta_arg, add_lperp_arg, load_run, time_window,
+)
 
 # Above this share of D+ in the forced shell or below, D+ is not mostly cascade.
 FORCED_SHELL_WARNING = 0.1
@@ -161,6 +165,7 @@ def main(argv=None):
     parser.add_argument("--tail-fraction", type=float, default=0.4,
                         help="Without --tmin, average this final fraction of the run; default 0.4.")
     add_lperp_arg(parser)
+    add_eta_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/zplus_heating.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
@@ -170,7 +175,7 @@ def main(argv=None):
         run_dir = run_dir.parent
     output = args.output or run_dir / "zplus_heating.png"
     try:
-        run = load_run(run_dir, fields=(), lperp_mode=args.lperp_mode)
+        run = load_run(run_dir, fields=(), lperp_mode=args.lperp_mode, eta_mode=args.eta_mode)
         window = time_window(run.times, tmin=args.tmin, tmax=args.tmax, tail_fraction=args.tail_fraction)
     except ValueError as error:
         parser.error(str(error))
@@ -180,10 +185,12 @@ def main(argv=None):
         parser.error(f"Scalar diagnostics are missing {missing}, so there are no estimates.")
     t_start, t_end = run.times[window][0], run.times[window][-1]
 
+    dcf_formula = (r"z^+_{\rm rms}\ell_\perp/4" if args.eta_mode == "isotropic"
+                   else r"\ell_\perp (z^+_x)^2/(2z^+_{\rm rms})")
     # name: (measured, estimate, colour, measured label, estimate label)
     channels = {
         "DCF": (run.q_dcf, run.q_dcf_predicted, COLORS["buoyancy"], r"measured $q_{\rm dcf}$",
-                r"Eq. (69): $-gF_\rho\,\ell_\perp (z^+_x)^2/(2z^+_{\rm rms})$"),
+                rf"Eq. (69): $-gF_\rho\,{dcf_formula}$"),
         "CCR": (run.q_ccr, run.q_ccr_predicted, COLORS["dissipation"], r"measured $D^+$",
                 r"Eq. (75): $|gF_\rho|\,\ell_\perp z^+_x/4$"),
     }

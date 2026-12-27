@@ -127,6 +127,10 @@ def perpendicular_energy_spectrum_from_state(
 ) -> dict[str, np.ndarray]:
     """Return energy spectra, plus instantaneous heating if operators are supplied.
 
+    The inhomogeneous sets also get the spectra of their fluxes across the
+    background gradient (`V_rho_x` and the two parts of `V_psi_x`), which need
+    `params` and can be negative.
+
     Use the actual runtime operators: rebuilding from params would silently use
     stale manual coefficients during auto dissipation. Existing callers that
     omit linear_ops still receive only energy spectra.
@@ -154,6 +158,10 @@ def perpendicular_energy_spectrum_from_state(
             if index == 0:
                 spectra["kperp"] = kperp
             spectra[field_name] = spectrum
+
+    flux_spectra = getattr(equation_module, "perpendicular_flux_spectra", None)
+    if flux_spectra is not None and params is not None:
+        spectra.update(flux_spectra(state, grid, backend_obj, bin_width=bin_width, params=params))
 
     if linear_ops is not None:
         modal_loss = getattr(equation_module, "total_energy_dissipation_modal_density", None)

@@ -109,6 +109,32 @@ def test_k_b0_zero_has_no_psi_flux_without_the_column(tmp_path):
     assert np.isnan(run.v_psi_x).all()
 
 
+def test_parts_of_v_psi_are_read_or_recovered_from_acr_th(tmp_path):
+    """gamma = 5/3, cs^2 = 12 and K_s = K_p0 - gamma K_rho0 = 0 here, so acr_th = (vA^2 K_p0/gamma) <db_par u_x>.
+
+    K_rho0 = 0.9 gives K_s = -1 and w_s = -10.8, so acr_th = -2.4 <db_par u_x> - 10.8 V_rho_x.
+    """
+    base = {"time": [0, 1], "drho_rms": [1, 2], "V_rho_x": [0.1, 0.2], "V_psi_x": [0.5, 0.7]}
+    saved = rq.load_run(write_run(tmp_path / "saved", {
+        **base, "V_psi_x_db_par": [2, 3], "V_psi_x_du_par": [-1.5, -2.3], "acr_th": [9, 9]}), ["drho"])
+    np.testing.assert_allclose(saved.v_psi_x_db_par, [2, 3])
+    np.testing.assert_allclose(saved.v_psi_x_du_par, [-1.5, -2.3])
+
+    acr_th = [1.2 * 2, 1.2 * 3]
+    old = rq.load_run(write_run(tmp_path / "old", {**base, "acr_th": acr_th}), ["drho"])
+    np.testing.assert_allclose(old.v_psi_x_db_par, [2, 3])
+    np.testing.assert_allclose(old.v_psi_x_du_par, [-1.5, -2.3])
+
+    acr_th = [-2.4 * 2 - 10.8 * 0.1, -2.4 * 3 - 10.8 * 0.2]
+    old = rq.load_run(write_run(tmp_path / "old_K_s", {**base, "acr_th": acr_th},
+                                physics=PHYSICS.replace("K_rho0 = 0.3", "K_rho0 = 0.9")), ["drho"])
+    np.testing.assert_allclose(old.v_psi_x_db_par, [2, 3])
+
+    lost = rq.load_run(write_run(tmp_path / "lost", {**base, "acr_th": acr_th},
+                                 physics=PHYSICS.replace("K_rho0 = 0.3", "K_rho0 = 0.5")), ["drho"])
+    assert np.isnan(lost.v_psi_x_db_par).all()  # K_p0 = K_rho0
+
+
 def test_missing_files_and_columns_raise_value_errors(tmp_path):
     with pytest.raises(ValueError, match="input_copy.input"):
         rq.load_run(tmp_path)
@@ -267,3 +293,22 @@ def test_vis_scripts_accept_lperp_cli_flag(tmp_path, mode):
     assert out_chirhs.is_file()
     out_buoy = plot_buoyancy_mechanism.main([str(run_dir), "--lperp", mode])
     assert out_buoy.is_file()
+
+
+def test_isotropic_eta_turb_changes_only_the_estimates_containing_it(tmp_path):
+    """eta_mode="isotropic" is the paper's z+ l_perp/4 = 4 * 0.5 / 4, against 0.36 with the measured z+_x."""
+    run_dir = write_run(tmp_path / "run", {
+        "time": [0, 1], "w_plus": [4, 4], "w_minus": [1, 1], "k_perp_plus": [2, 2], "k_prl_plus": [1, 1],
+        "w_plus_align": [0.6, 0.6], "drho_rms": [1, 1],
+    })
+    measured = rq.load_run(run_dir, ["drho"])
+    isotropic = rq.load_run(run_dir, ["drho"], eta_mode="isotropic")
+    np.testing.assert_allclose(measured.eta_turb, 0.36)
+    np.testing.assert_allclose(isotropic.eta_turb, 0.5)
+    for name in ("v_rho_x_predicted", "v_psi_x_predicted", "v_psi_x_db_par_predicted",
+                 "v_psi_x_du_par_predicted", "q_dcf_predicted"):
+        np.testing.assert_allclose(getattr(isotropic, name), getattr(measured, name) * 0.5 / 0.36)
+    np.testing.assert_allclose(isotropic.predicted["drho"], measured.predicted["drho"])  # Eq. (47)
+    np.testing.assert_allclose(isotropic.q_ccr_predicted, measured.q_ccr_predicted)  # Eq. (75)
+    with pytest.raises(ValueError, match="Unknown eta_turb mode"):
+        rq.load_run(run_dir, ["drho"], eta_mode="bogus")

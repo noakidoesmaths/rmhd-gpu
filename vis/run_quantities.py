@@ -34,7 +34,16 @@ used instead, because stratification (g != 0) suppresses motion along x.
     q_dcf  (DCF heating of z+)        -g F_rho eta_turb                             Eq. (69)
     q_ccr  (CCR heating of z+)        |g F_rho| l_perp z+_x / 4                     Eq. (75)
 
-with the turbulent diffusivity eta_turb = <xi_x u_x> = l_perp z+_x^2 / (2 z+_rms).
+V_psi_x is the sum of two parts, each with its own share of the Eq. (85) estimate:
+
+    V_psi_x_db_par = <db_par u_x>          eta_turb (vS^2/vA^2) F_B
+    V_psi_x_du_par = -<du_par b_x>/vA      eta_turb F_u
+
+with the turbulent diffusivity eta_turb = <xi_x u_x> = l_perp z+_x^2 / (2 z+_rms)
+(eta_mode="measured", the default), or the paper's isotropic z+_rms l_perp / 4
+(eta_mode="isotropic"; --eta-turb in the scripts). The choice changes only the
+estimates containing eta_turb: V_rho_x, V_psi_x and q_dcf. Eqs. (47) and (75)
+always use the measured z+_x.
 The ACR channels are the fluxes times constants, acr_g = g V_rho_x and
 acr_B = -vA^2 K_b0 V_psi_x, so the V estimates are also their estimates.
 F_f are the background drives (Eq. 46) from compressive_channels.
@@ -48,6 +57,8 @@ Older CSVs: columns renamed on 2026-10-08 are renamed on reading. A column a
 CSV lacks reads as NaN, and whatever depends on it is NaN and does not plot;
 in particular a CSV without w_plus_align has no estimates. Before V_rho_x and
 V_psi_x were saved they are taken from acr_g / g and -acr_B / (vA^2 K_b0).
+Before the parts of V_psi_x were saved they are recovered from acr_th
+(see v_psi_x_parts).
 
 In Spyder:
     from vis.run_quantities import load_run, time_window
@@ -97,6 +108,15 @@ KPERP_LABELS = {
     "mean": r"\langle k_\perp\rangle",
     "integral": r"\langle 1/k_\perp\rangle^{-1}",
     "forcing": r"k_f",
+}
+
+# Turbulent diffusivity definitions: with the measured z+_x, or the paper's isotropic form.
+ETA_MODES = ("measured", "isotropic")
+DEFAULT_ETA_MODE = "measured"
+
+ETA_LABELS = {
+    "measured": r"\eta_{\rm turb} = \ell_\perp (z^+_x)^2/(2z^+_{\rm rms})",
+    "isotropic": r"\eta_{\rm turb} = z^+_{\rm rms}\ell_\perp/4",
 }
 
 # The compressive fields in the normalised units of `slaved_field_units`, as
@@ -272,6 +292,20 @@ def add_lperp_arg(parser):
     )
 
 
+def add_eta_arg(parser):
+    """Add the shared --eta-turb CLI option to a vis/ script's ArgumentParser."""
+    parser.add_argument(
+        "--eta-turb",
+        dest="eta_mode",
+        choices=ETA_MODES,
+        default=DEFAULT_ETA_MODE,
+        help=(
+            "Turbulent diffusivity: 'measured' (l_perp z+_x^2/(2 z+), default) "
+            "or 'isotropic' (the paper's z+ l_perp/4)."
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Formulas
 # ---------------------------------------------------------------------------
@@ -286,13 +320,40 @@ def turbulence_strength(z_rms, k_perp, k_prl, v_a):
     return safe_divide(z_rms * k_perp, v_a * k_prl)
 
 
-def turbulent_diffusivity(z_plus, z_plus_x, l_perp):
-    """eta_turb = <xi_x u_x> = l_perp z+_x^2 / (2 z+_rms).
+def turbulent_diffusivity(z_plus, z_plus_x, l_perp, *, mode=DEFAULT_ETA_MODE):
+    """eta_turb = <xi_x u_x> = l_perp z+_x^2 / (2 z+_rms), or z+_rms l_perp / 4 for mode="isotropic".
 
     xi_x ~ (l_perp/z+_rms) z+_x and u_x ~ z+_x/2. Isotropic z+ (z+_x^2 = z+^2/2)
-    gives the paper's z+_rms l_perp / 4.
+    gives the paper's z+_rms l_perp / 4, which does not need the measured z+_x.
     """
+    if mode not in ETA_MODES:
+        raise ValueError(f"Unknown eta_turb mode {mode!r}; expected one of {ETA_MODES}.")
+    if mode == "isotropic":
+        return z_plus * l_perp / 4.0
     return safe_divide(l_perp * z_plus_x**2, 2.0 * z_plus)
+
+
+def v_psi_x_parts(columns, p, v_rho_x, v_psi_x):
+    """The two parts of V_psi_x: (<db_par u_x>, -<du_par b_x>/vA), which add up to V_psi_x.
+
+    CSVs without the V_psi_x_db_par / V_psi_x_du_par columns still hold the
+    first part inside the thermal ACR channel (compressive_channels):
+
+        acr_th = (vA^2 K_p0/gamma + w_s/chi) <db_par u_x> + w_s V_rho_x,   w_s = cs^2 K_s/(gamma (gamma-1))
+
+    so <db_par u_x> follows by inverting it, and the second part is the rest of
+    V_psi_x. The bracket is vA^2 (K_p0 - K_rho0)/(gamma-1), so this is
+    impossible (NaN) when K_p0 = K_rho0.
+    """
+    if "V_psi_x_db_par" in columns:
+        return columns["V_psi_x_db_par"], column(columns, "V_psi_x_du_par")
+    w_s = p.cs2 * p.K_s / (p.gamma * (p.gamma - 1.0))
+    bracket = p.vA**2 * p.K_p0 / p.gamma + w_s / p.chi
+    if abs(bracket) <= 1e-10 * p.vA**2 * (abs(p.K_p0) + abs(p.K_rho0)):
+        db_part = np.full_like(v_psi_x, np.nan)
+    else:
+        db_part = (column(columns, "acr_th") - w_s * v_rho_x) / bracket
+    return db_part, v_psi_x - db_part
 
 
 def dcf_heating_estimate(g, f_rho, eta_turb):
@@ -333,7 +394,7 @@ class Run:
     k_prl: np.ndarray  # k_prl_plus
     l_perp: np.ndarray  # chosen outer scale (1/<k_perp>, <1/k_perp>, or 1/k_f)
     chi_a: np.ndarray  # of z+
-    eta_turb: np.ndarray  # l_perp z+_x^2 / (2 z+_rms)
+    eta_turb: np.ndarray  # l_perp z+_x^2 / (2 z+_rms), or z+_rms l_perp / 4 (eta_mode)
     drives: dict[str, float]  # F_f of each compressive field (Eq. 46)
     f_psi: float  # F_u + (vS^2/vA^2) F_B, the drive of V_psi (Eq. 85)
     # Measured quantities and their estimates, in pairs.
@@ -345,12 +406,17 @@ class Run:
     v_rho_x_predicted: np.ndarray  # Eq. (80)
     v_psi_x: np.ndarray  # <db_par u_x> - <du_par b_x>/vA
     v_psi_x_predicted: np.ndarray  # Eq. (85)
+    v_psi_x_db_par: np.ndarray  # <db_par u_x>, first part of v_psi_x
+    v_psi_x_db_par_predicted: np.ndarray  # eta_turb (vS^2/vA^2) F_B
+    v_psi_x_du_par: np.ndarray  # -<du_par b_x>/vA, second part
+    v_psi_x_du_par_predicted: np.ndarray  # eta_turb F_u
     q_dcf: np.ndarray  # -(d_t W+)|_buoyancy
     q_dcf_predicted: np.ndarray  # Eq. (69)
     q_ccr: np.ndarray  # -w_plus_rhs_dissipation
     q_ccr_predicted: np.ndarray  # Eq. (75) with the slaved z-
     q_ccr_from_z_minus: np.ndarray  # Eq. (75) with the measured z-: W+ z-_rms / l_perp
     lperp_mode: str = DEFAULT_LPERP_MODE
+    eta_mode: str = DEFAULT_ETA_MODE
 
     @property
     def alignment(self):
@@ -358,12 +424,13 @@ class Run:
         return column(self.columns, "w_plus_align")
 
 
-def load_run(run_dir, fields=FIELDS, *, lperp_mode=DEFAULT_LPERP_MODE):
+def load_run(run_dir, fields=FIELDS, *, lperp_mode=DEFAULT_LPERP_MODE, eta_mode=DEFAULT_ETA_MODE):
     """Read one run directory and compute every measured quantity and estimate.
 
     `fields` are the compressive fields whose `<name>_rms` columns must exist;
     `measured` and `predicted` hold those fields only. `lperp_mode` selects
-    which perpendicular outer scale (`mean`, `integral`, or `forcing`) is used.
+    which perpendicular outer scale (`mean`, `integral`, or `forcing`) is used,
+    and `eta_mode` which turbulent diffusivity (`measured` or `isotropic`).
     """
     run_dir = Path(run_dir)
     p = load_parameters(run_dir)
@@ -380,7 +447,7 @@ def load_run(run_dir, fields=FIELDS, *, lperp_mode=DEFAULT_LPERP_MODE):
               "z+ = u_perp - b_perp is the driving wave, so they do not describe this run.")
     z_plus_x = column(columns, "w_plus_align") * z_plus  # rms(z+_x), from the saved rms(z+_x)/z+_rms
     l_perp, k_perp = resolve_lperp(columns, run_dir, mode=lperp_mode, branch="plus")
-    eta_turb = turbulent_diffusivity(z_plus, z_plus_x, l_perp)
+    eta_turb = turbulent_diffusivity(z_plus, z_plus_x, l_perp, mode=eta_mode)
     drives, f_psi = background_drives(p), psi_drive(p)
     f_rho = drives["drho"]
 
@@ -402,6 +469,7 @@ def load_run(run_dir, fields=FIELDS, *, lperp_mode=DEFAULT_LPERP_MODE):
         v_psi_x = column(columns, "V_psi_x")
     else:
         v_psi_x = -column(columns, "acr_B") / (p.vA**2 * p.K_b0)
+    v_psi_x_db_par, v_psi_x_du_par = v_psi_x_parts(columns, p, v_rho_x, v_psi_x)
 
     return Run(
         run_dir=run_dir,
@@ -429,12 +497,17 @@ def load_run(run_dir, fields=FIELDS, *, lperp_mode=DEFAULT_LPERP_MODE):
         v_rho_x_predicted=eta_turb * f_rho,
         v_psi_x=v_psi_x,
         v_psi_x_predicted=eta_turb * f_psi,
+        v_psi_x_db_par=v_psi_x_db_par,
+        v_psi_x_db_par_predicted=eta_turb * p.alpha * drives["db_par"],  # alpha = vS^2/vA^2
+        v_psi_x_du_par=v_psi_x_du_par,
+        v_psi_x_du_par_predicted=eta_turb * drives["du_par"],
         q_dcf=column(columns, "q_dcf"),
         q_dcf_predicted=dcf_heating_estimate(p.g, f_rho, eta_turb),
         q_ccr=-column(columns, "w_plus_rhs_dissipation"),
         q_ccr_predicted=ccr_heating_estimate(p.g, f_rho, z_plus_x, l_perp),
         q_ccr_from_z_minus=column(columns, "w_plus") * z_minus * k_perp,
         lperp_mode=lperp_mode,
+        eta_mode=eta_mode,
     )
 
 

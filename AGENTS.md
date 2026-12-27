@@ -306,6 +306,34 @@ Do not introduce assumptions that break:
 - batch/Slurm runs
 - user-local Conda environments
 
+### Rules for AI agents on Aoraki
+
+These follow the University of Otago guidance for AI coding agents. They apply to
+an agent running on Aoraki and to one on a laptop that sends commands over SSH.
+Read the page again before cluster work, since it changes:
+https://researchcomputing.otago.ac.nz/general/guidelines/ai_agents/
+
+- Prefer outputs already copied to the local machine. Ask the user before
+  connecting to Aoraki, and say what will run there.
+- `aoraki-login` is a shared login node. Do not run analysis there: no Python,
+  plotting, tests, builds or simulations, however short. Short listings, small
+  file transfers and job submission are fine.
+- Analyse on Aoraki only inside a Slurm allocation (VS Code Remote, or
+  `srun --pty`), with the user watching and one agent at a time.
+- On Aoraki, do not run git. Give the user the exact commands instead.
+- Never read, print, move or commit credentials, including SSH keys.
+- Ask before submitting or cancelling jobs, deleting files, changing permissions
+  or installing software. Check partition, time, memory and GPU requests against
+  the cluster documentation first.
+- Group short runs in a Slurm array with a cap (such as `--array=1-50%5`). Wait at
+  least 15 seconds between `squeue`/`sacct` calls, and do not watch the queue.
+- Keep run outputs in `/projects` or `/weka`, not `/home`. Neither is backed up, so
+  never overwrite or delete them without asking. Avoid many small files.
+- Do not send confidential, restricted, personal or participant data to an AI tool.
+  If unsure how data is classified, stop and ask the user.
+- Report the commands run, job IDs and files created. The user reviews results
+  before publication and discloses AI assistance where required.
+
 ## README expectations
 
 The README should begin with the normal user workflow, not with developer-only testing details.

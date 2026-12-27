@@ -8,6 +8,7 @@ test, and lives in the plotting script instead.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -16,6 +17,7 @@ import pytest
 from rmhdgpu.backend import build_backend
 from rmhdgpu.config import Config
 from rmhdgpu.diagnostics import compressive_channels as channels
+from rmhdgpu.diagnostics.spectra import perpendicular_energy_spectrum_from_state
 from rmhdgpu.equations import rmhd_by_nokia_rho, rmhd_by_nokia_s
 from rmhdgpu.fft import FFTManager
 from rmhdgpu.fourier_diagnostics import modal_average
@@ -47,9 +49,13 @@ PHYSICS = {
 CHANNEL_COLUMNS = [
     "w_plus", "w_minus", "k_perp_plus", "k_perp_minus", "l_perp_plus", "l_perp_minus",
     "k_prl_plus", "k_prl_minus", "k_prl_rms_plus", "k_prl_rms_minus",
-    "w_plus_align", "w_minus_align", "u_perp_rms", "b_perp_rms", "V_rho_x", "V_psi_x", "q_dcf", "q_ccr_source",
+    "w_plus_align", "w_minus_align", "u_perp_rms", "b_perp_rms", "u_x_rms", "V_rho_x", "V_psi_x",
+    "V_psi_x_db_par", "V_psi_x_du_par", "q_dcf", "q_ccr_source",
     "N_sq", "vA", "acr_B", "acr_g", "acr_th",
 ]
+
+# The fluxes also saved as k_perp spectra: V_rho_x, then the two parts of V_psi_x.
+FLUX_SPECTRA = ["V_rho_x", "V_psi_x_db_par", "V_psi_x_du_par"]
 
 
 def _build_context(equation_set: str) -> tuple[Config, Any, Any, FFTManager, Workspace, Any]:
@@ -376,7 +382,7 @@ def test_perp_rms_matches_real_space_and_elsasser_energies(equation_set):
 def test_fluxes_match_real_space_averages(equation_set):
     """Every flux equals its Eq. (79) average measured in real space.
 
-    Also pins the saved V_rho_x and V_psi_x columns, the z± split of V_rho_x,
+    Also pins the saved u_x_rms, V_rho_x and V_psi_x columns, the two parts of V_psi_x, the z± split of V_rho_x,
     and the two ACR channels written directly in terms of the fluxes.
     """
 
@@ -397,6 +403,8 @@ def test_fluxes_match_real_space_averages(equation_set):
     expected = {
         "V_rho_x": float(xp.mean(drho * u_x)),
         "V_psi_x": float(xp.mean(db_par * u_x - du_par * b_x / p.vA)),
+        "V_psi_x_db_par": float(xp.mean(db_par * u_x)),
+        "V_psi_x_du_par": -float(xp.mean(du_par * b_x)) / p.vA,
         "V_rho_x_plus": float(xp.mean(drho * (u_x - b_x))) / 2,
         "V_rho_x_minus": float(xp.mean(drho * (u_x + b_x))) / 2,
     }
@@ -404,8 +412,9 @@ def test_fluxes_match_real_space_averages(equation_set):
         assert value != 0.0, name
         assert fluxes[name] == pytest.approx(value, rel=1.0e-12), name
 
-    assert diagnostics["V_rho_x"] == fluxes["V_rho_x"]
-    assert diagnostics["V_psi_x"] == fluxes["V_psi_x"]
+    for name in ("V_rho_x", "V_psi_x", "V_psi_x_db_par", "V_psi_x_du_par"):
+        assert diagnostics[name] == fluxes[name], name
+    assert diagnostics["u_x_rms"] == pytest.approx(float(xp.sqrt(xp.mean(u_x**2))), rel=1.0e-12)
     assert fluxes["V_rho_x_plus"] + fluxes["V_rho_x_minus"] == pytest.approx(fluxes["V_rho_x"], rel=1.0e-12)
     assert fluxes["acr_g"] == pytest.approx(p.g * fluxes["V_rho_x"], rel=1.0e-12)
     assert fluxes["acr_B"] == pytest.approx(-p.vA**2 * p.K_b0 * fluxes["V_psi_x"], rel=1.0e-12)
@@ -547,3 +556,51 @@ def test_scalar_diagnostics_keep_the_budget_columns(equation_set):
         assert diagnostics[f"total_energy_rhs_{channel}"] == pytest.approx(diagnostics[channel], rel=1.0e-12)
     assert diagnostics["w_plus_rhs_buoyancy"] == pytest.approx(-diagnostics["q_dcf"], rel=1.0e-12)
     assert not any(name.startswith("corr_") for name in diagnostics)
+
+
+@pytest.mark.parametrize("equation_set", sorted(EQUATION_MODULES))
+def test_flux_spectra_sum_to_the_scalar_fluxes(equation_set):
+    """Every saved flux spectrum adds up over its shells to the scalar column of the same name."""
+    module = EQUATION_MODULES[equation_set]
+    config, backend, grid, fft, _workspace, mask = _build_context(equation_set)
+    state = _random_state(module, backend, grid, fft, mask)
+
+    spectra = perpendicular_energy_spectrum_from_state(
+        state, grid, backend, equation_module=module, params=config
+    )
+    fluxes = channels.fluxes_and_channels(
+        module.channel_fields(state, grid, config), grid, backend, module.derived_parameters(config)
+    )
+    for name in FLUX_SPECTRA:
+        assert abs(fluxes[name]) > 1.0e-8
+        assert spectra[name].sum() == pytest.approx(fluxes[name], rel=1.0e-11)
+    assert sum(spectra[name].sum() for name in FLUX_SPECTRA[1:]) == pytest.approx(fluxes["V_psi_x"], rel=1.0e-11)
+
+
+@pytest.mark.parametrize("backend_name", ["numpy", "scipy_cpu", "cupy"])
+def test_flux_spectra_of_single_modes(backend_name):
+    """phi = cos(2y) + sin(3x + y) gives u_x = 2 sin(2y) - cos(3x + y).
+
+    With drho = 5 sin(2y), only the k_perp = 2 shell carries density flux, <5 sin 2 sin> = 5.
+    With db_par = 4 cos(3x + y), only k_perp = sqrt(10) carries the first part of V_psi, -2.
+    With psi = cos(2y) and du_par = 3 cos(2y), b_x and du_par are a quarter
+    wavelength apart, so du_par carries nothing however large it is.
+    """
+    backend, grid, fft = _single_mode_context(backend_name)
+    x, y = (backend.xp.asarray(2.0 * np.pi * np.arange(8) / 8) for _ in range(2))
+    ones = backend.xp.ones(grid.real_shape)
+    x, y = ones * x[:, None, None], ones * y[None, :, None]
+    sin, cos = backend.xp.sin, backend.xp.cos
+    fields = channels.ChannelFields(
+        phi_hat=fft.r2c(cos(2 * y) + sin(3 * x + y)),
+        psi_hat=fft.r2c(cos(2 * y)),
+        du_par_hat=fft.r2c(3 * cos(2 * y)),
+        db_par_hat=fft.r2c(4 * cos(3 * x + y)),
+        drho_hat=fft.r2c(5 * sin(2 * y)),
+    )
+    spectra = channels.perpendicular_flux_spectra(fields, grid, backend, SimpleNamespace(vA=1.0))
+
+    shells = len(spectra["kperp"])
+    np.testing.assert_allclose(spectra["V_rho_x"], 5.0 * (np.arange(shells) == 2), atol=1e-12)
+    np.testing.assert_allclose(spectra["V_psi_x_db_par"], -2.0 * (np.arange(shells) == 3), atol=1e-12)
+    np.testing.assert_allclose(spectra["V_psi_x_du_par"], 0.0, atol=1e-12)

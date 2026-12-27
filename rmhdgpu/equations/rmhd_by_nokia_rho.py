@@ -548,6 +548,21 @@ def perpendicular_energy_spectra(
     return spectra
 
 
+def perpendicular_flux_spectra(
+    state: State,
+    grid: Any,
+    backend: Any,
+    *,
+    bin_width: float | None = None,
+    params: Any,
+) -> dict[str, np.ndarray]:
+    """Return the shell spectra of V_rho_x and the two parts of V_psi_x (see compressive_channels)."""
+
+    return channels.perpendicular_flux_spectra(
+        channel_fields(state, grid, params), grid, backend, derived_parameters(params), bin_width=bin_width
+    )
+
+
 def parallel_energy_spectra(
     state: State,
     grid: Any,

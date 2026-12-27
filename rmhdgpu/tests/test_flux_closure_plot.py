@@ -131,7 +131,12 @@ def test_main_writes_figure_and_summary(tmp_path, monkeypatch):
     # Both original fluxes use symlog since some ratios are negative.
     fig = figures[0]
     assert "t in [1, end]" in fig.get_suptitle()
-    ax_rho, ax_psi, ax_a, ax_amp, ax_corr = fig.axes
+    ax_rho, ax_psi, ax_a, ax_amp, ax_corr, ax_scaled, ax_life = fig.axes
+    np.testing.assert_allclose(ax_scaled.lines[0].get_ydata(), ax_amp.lines[0].get_ydata() / 2)
+    assert float(rows["runs/down"]["A_rho_over_chi_A"]) == pytest.approx((14 / 3) / 0.025)
+    # <drho^2> = 28, 2 F V = 0.00125 and l_perp/z+ = 1/4. An up-gradient or missing flux has no lifetime.
+    np.testing.assert_allclose(ax_life.lines[0].get_ydata(), [np.nan, 28 / 0.00125 / 0.25, np.nan])
+    np.testing.assert_allclose(ax_life.lines[1].get_ydata(), [1.0, 1.0])
     assert ax_corr.get_yscale() == "linear"
     for ax in (ax_a, ax_amp, ax_corr):
         np.testing.assert_allclose(ax.lines[0].get_xdata(), [2.0] * 3)
@@ -209,3 +214,48 @@ def test_new_panels_use_window_and_signed_velocity(tmp_path):
     assert point["V_rho_A"] == pytest.approx(0.25 / (F_RHO * 0.375))
     assert point["r_rho_u"] == pytest.approx((-0.5 + 0.25) / 2)
     assert np.isnan(closure.read_run(run, tmin=0)["V_rho_A"])
+    assert np.isnan(closure.read_run(run, tmin=0)["A_rho_over_chi_A"])
+
+
+def test_amplitude_divided_by_window_chi(tmp_path):
+    run = write_run(tmp_path / "scan", {**BASE_COLUMNS, "k_prl_plus": [1, 1, 2, 2]})
+    point = closure.read_run(run, tmin=0, n_blocks=2)
+    assert point["A_rho_over_chi_A"] == pytest.approx(3.75 / (0.0125 * 1.5))
+    # Two block ratios of 60 and 480 give a standard error of 210.
+    assert point["A_rho_over_chi_A_err"] == pytest.approx(210)
+
+
+def test_slaved_density_lives_one_eddy_time(tmp_path):
+    """Eqs. (47) and (80) together mean a lifetime of one eddy time, whatever the alignment."""
+    alignment = np.array([0.5, 0.5, 0.8, 0.8])
+    slaved = {**BASE_COLUMNS, "w_plus_align": alignment, "drho_rms": abs(F_RHO) * 0.5 * alignment,
+              "V_rho_x": 0.5 * F_RHO * alignment**2}
+    point = closure.read_run(write_run(tmp_path / "slaved", slaved), tmin=0.0, n_blocks=2)
+    assert point["T_rho"] == pytest.approx(1.0)
+    assert point["T_rho_err"] == pytest.approx(0.0, abs=1e-12)
+    # Three times the amplitude at the same flux takes nine times as long to remove.
+    tripled = {**slaved, "drho_rms": 3.0 * slaved["drho_rms"]}
+    assert closure.read_run(write_run(tmp_path / "tripled", tripled), tmin=0.0)["T_rho"] == pytest.approx(9.0)
+
+
+def test_lifetime_error_includes_the_changing_eddy_time(tmp_path):
+    columns = {**BASE_COLUMNS, "k_perp_plus": [2.0, 2.0, 4.0, 4.0],
+               "drho_rms": [1.0] * 4, "V_rho_x": [F_RHO] * 4}
+    point = closure.read_run(write_run(tmp_path / "run", columns), tmin=0.0, n_blocks=2)
+    # Lifetime 1/(2 F^2) = 200; eddy times 1/4 and 1/8 give blocks of 800 and 1600.
+    assert point["T_rho"] == pytest.approx(200 / 0.1875)
+    assert point["T_rho_err"] == pytest.approx(400)
+
+
+def test_isotropic_eta_turb_normalization(tmp_path):
+    """With V_rho_x = F_rho z+ l_perp/4 the isotropic closure is exact, whatever the measured z+_x."""
+    run_dir = write_run(tmp_path / "run", {**BASE_COLUMNS, "V_rho_x": [F_RHO * 0.25] * 4, "V_psi_x": [0.0] * 4})
+    point = closure.read_run(run_dir, eta_mode="isotropic")
+    assert point["eta_turb"] == pytest.approx(0.25)
+    assert point["V_rho_normalized"] == pytest.approx(0.5)
+    assert point["closure"] == pytest.approx(0.25)
+    assert point["V_rho_A"] == pytest.approx(0.25)  # (F/4) / (F (z+^2/2)/(vA k_par)) with z+^2/2 = vA k_par = 2
+    # The measured z+_x^2 = z+^2/4 is half the isotropic value, so its ratio is twice as large.
+    assert closure.read_run(run_dir)["V_rho_normalized"] == pytest.approx(1.0)
+    closure.main([str(run_dir), "--eta-turb", "isotropic", "--output", str(tmp_path / "flux.png")])
+    assert (tmp_path / "flux.png").is_file()
