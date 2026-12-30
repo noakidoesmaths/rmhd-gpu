@@ -33,6 +33,7 @@ used instead, because stratification (g != 0) suppresses motion along x.
     V_psi_x                           eta_turb F_psi,  F_psi = F_u + vS^2/vA^2 F_B  Eq. (85)
     q_dcf  (DCF heating of z+)        -g F_rho eta_turb                             Eq. (69)
     q_ccr  (CCR heating of z+)        |g F_rho| l_perp z+_x / 4                     Eq. (75)
+    q_acr  = g (V_rho_x - V_psi_x)    g eta_turb (F_rho - F_psi)                    Eq. (78)
 
 V_psi_x is the sum of two parts, each with its own share of the Eq. (85) estimate:
 
@@ -142,11 +143,23 @@ OLD_COLUMN_NAMES = {
 # Reading the saved files
 # ---------------------------------------------------------------------------
 
+def run_directory(path):
+    """The run directory, given either itself or any file inside it (also inside its fullfields/)."""
+    path = Path(path).expanduser().resolve()
+    if path.is_file():
+        path = path.parent
+        if path.name == "fullfields":
+            path = path.parent
+    return path
+
+
 def resolve_run_dirs(patterns):
-    """Run directories from paths or quoted wildcards, in order, without duplicates."""
+    """Run directories from paths (or a file inside a run) or quoted wildcards, in order, without duplicates."""
     run_dirs = []
     for pattern in patterns:
         candidate = Path(pattern).expanduser()
+        if candidate.is_file():
+            candidate = run_directory(candidate)
         matches = [candidate] if candidate.is_dir() else sorted(Path(path) for path in glob(str(candidate)))
         if not matches or any(not path.is_dir() for path in matches):
             raise ValueError(f"No matching run directories: {pattern}")
@@ -167,6 +180,15 @@ def load_parameters(run_dir):
     if missing:
         raise ValueError(f"{input_path} [physics] is missing {missing}.")
     return derived_parameters(physics)
+
+
+def read_resolved_config(run_dir):
+    """The run's resolved_config.toml as a dict, or {} if it was not saved."""
+    path = Path(run_dir) / "resolved_config.toml"
+    if not path.is_file():
+        return {}
+    with path.open("rb") as handle:
+        return tomllib.load(handle)
 
 
 def read_columns(csv_path):
@@ -197,6 +219,62 @@ def safe_divide(numerator, denominator):
     numerator, denominator = np.asarray(numerator, float), np.asarray(denominator, float)
     out = np.full(np.broadcast(numerator, denominator).shape, np.nan)
     return np.divide(numerator, denominator, out=out, where=denominator > 0.0)
+
+
+def read_spectra_csv(path, k_column="kperp"):
+    """A long-format spectra CSV as {quantity: {time: (k, value)}}, k sorted increasing.
+
+    Also reads `spectra_prl.csv` with k_column="kprl".
+    """
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"Missing {path}.")
+    grouped = {}
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames is None or k_column not in reader.fieldnames:
+            raise ValueError(f"Spectra file {path} has no '{k_column}' column.")
+        for row in reader:
+            pairs = grouped.setdefault(row["quantity"], {}).setdefault(float(row["time"]), [])
+            pairs.append((float(row[k_column]), float(row["value"])))
+    if not grouped:
+        raise ValueError(f"Spectra file {path} contains no data rows.")
+
+    spectra = {}
+    for quantity, by_time in grouped.items():
+        spectra[quantity] = {}
+        for time, pairs in by_time.items():
+            data = np.asarray(sorted(pairs), dtype=np.float64)
+            spectra[quantity][time] = (data[:, 0], data[:, 1])
+    return spectra
+
+
+def read_z_profiles(run_dir, *, tmin=-np.inf, tmax=np.inf):
+    """The saved z_profiles.csv as (times, z, {quantity: array of shape (time, z)}), for tmin <= time <= tmax."""
+    path = Path(run_dir) / "z_profiles.csv"
+    if not path.is_file():
+        raise ValueError(f"{path} not found; it is written every t_out_prof (default: t_out_spec) when that is > 0.")
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        rows = [row for row in csv.DictReader(handle) if tmin <= float(row["time"]) <= tmax]
+    if not rows:
+        raise ValueError(f"{path} has no saved profiles in the time window.")
+    times = np.unique([float(row["time"]) for row in rows])
+    z = np.unique([float(row["z"]) for row in rows])
+    profiles = {}
+    for row in rows:
+        values = profiles.setdefault(row["quantity"], np.full((times.size, z.size), np.nan))
+        values[np.searchsorted(times, float(row["time"])), np.searchsorted(z, float(row["z"]))] = float(row["value"])
+    return times, z, profiles
+
+
+def saved_alfven_speed(run_dir):
+    """vA from the first row of scalar_diagnostics.csv, or None if it was not saved."""
+    path = Path(run_dir) / "scalar_diagnostics.csv"
+    if not path.is_file():
+        return None
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        first_row = next(csv.DictReader(handle), {})
+    return float(first_row["vA"]) if first_row.get("vA") else None
 
 
 def _integral_lperp_from_spectra(run_dir, times, branch="plus"):
@@ -423,6 +501,16 @@ class Run:
         """rms(z+_x) / z+_rms, the saved w_plus_align: 1/sqrt(2) for isotropic z+, 0 for an empty z+."""
         return column(self.columns, "w_plus_align")
 
+    @property
+    def q_acr(self):
+        """Q_ACR = g (V_rho_x - V_psi_x), Eq. (78) in this box: gravity, magnetic part and pressure work."""
+        return self.p.g * (self.v_rho_x - self.v_psi_x)
+
+    @property
+    def q_acr_predicted(self):
+        """Eq. (78) with the flux closures, Eqs. (80) and (85): g eta_turb (F_rho - F_psi)."""
+        return self.p.g * (self.v_rho_x_predicted - self.v_psi_x_predicted)
+
 
 def load_run(run_dir, fields=FIELDS, *, lperp_mode=DEFAULT_LPERP_MODE, eta_mode=DEFAULT_ETA_MODE):
     """Read one run directory and compute every measured quantity and estimate.
@@ -562,6 +650,71 @@ def budget_rows(times, *, tmin=None, tmax=None, tail_fraction=0.4):
     return np.flatnonzero(window[1:] & window[:-1]) + 1
 
 
+def interval_mean(series, time, rows):
+    """Window mean of an interval-averaged budget term: each row weighted by its interval t_i - t_{i-1}.
+
+    `rows` come from `budget_rows`. Instantaneous columns (rms values, q_dcf,
+    V_rho_x, ...) are averaged with a plain mean over `time_window` instead.
+    """
+    interval = time[rows] - time[rows - 1]
+    return float(np.sum(series[rows] * interval) / interval.sum())
+
+
+def merged_interval_ends(time, every):
+    """Rows that end each group of `every` merged output intervals, starting from row 0.
+
+    When the intervals do not divide evenly the last group is shorter, so no
+    saved interval is dropped.
+    """
+    ends = np.arange(0, time.size, every)
+    if ends[-1] != time.size - 1:
+        ends = np.append(ends, time.size - 1)
+    return ends
+
+
+def merged_rate(series, time, ends):
+    """Interval-averaged budget term merged onto the groups of `merged_interval_ends`.
+
+    The merged rate is the integral sum(rate_i dt_i) over the group divided by
+    its length, so merging does not change the energy the term adds.
+    """
+    integral = np.cumsum(series * np.diff(time, prepend=time[0]))  # row 0 has no interval
+    return np.diff(integral[ends]) / np.diff(time[ends])
+
+
+def block_error(values, n_blocks, denominator=None, *, extra_divisor=None, weights=None):
+    """Standard error of a window mean from `n_blocks` contiguous block means.
+
+    Saved times are strongly correlated, so the plain standard error is far too
+    small; block means of long blocks are close to independent. With a
+    `denominator`, the error is that of mean(values)/mean(denominator), taken
+    from the block-by-block ratios. Each block is also divided by its own mean
+    of `extra_divisor` when supplied, so variations in e.g. chi_A are included.
+    Budget terms are interval averages and need `weights` = their intervals.
+    NaN with fewer than 2 blocks or fewer than 2 values per block.
+    """
+    values = np.asarray(values, dtype=float)
+    if n_blocks < 2 or values.size < 2 * n_blocks:
+        return np.nan
+    blocks = np.array_split(np.arange(values.size), n_blocks)
+
+    def block_means(series):
+        if weights is None:
+            return np.array([series[block].mean() for block in blocks])
+        block_weights = [np.asarray(weights, dtype=float)[block] for block in blocks]
+        return np.array([np.sum(series[block] * w) / w.sum() for block, w in zip(blocks, block_weights)])
+
+    means = block_means(values)
+    if denominator is not None:
+        denominator_means = block_means(np.asarray(denominator, dtype=float))
+        if np.any(denominator_means == 0.0):
+            return np.nan
+        means = means / denominator_means
+    if extra_divisor is not None:
+        means = safe_divide(means, block_means(np.asarray(extra_divisor, dtype=float)))
+    return float(means.std(ddof=1) / np.sqrt(n_blocks))
+
+
 def budget_rates(columns, quantity, rows):
     """Time-averaged rate of every saved budget term of `quantity` over `rows`.
 
@@ -573,12 +726,11 @@ def budget_rates(columns, quantity, rows):
     """
     times = columns["time"]
     rows = np.asarray(rows)
-    interval = times[rows] - times[rows - 1]
-    span = interval.sum()
+    span = (times[rows] - times[rows - 1]).sum()
     prefix = f"{quantity}_rhs_"
     terms = sorted(name[len(prefix):] for name in columns
                    if name.startswith(prefix) and name != prefix + "total")
-    rates = {term: float(np.sum(columns[prefix + term][rows] * interval) / span) for term in terms}
+    rates = {term: interval_mean(columns[prefix + term], times, rows) for term in terms}
     measured = float((columns[quantity][rows[-1]] - columns[quantity][rows[0] - 1]) / span)
     rates["measured_dt"] = measured
     rates["residual"] = measured - sum(rates[term] for term in terms)
@@ -593,6 +745,15 @@ def describe_window(tmin=None, tmax=None, tail_fraction=0.4):
         return f"last {100 * tail_fraction:g}% of each run, up to t = {tmax:g}"
     end = f"{tmax:g}" if tmax is not None else "end"
     return f"t in [{tmin:g}, {end}]"
+
+
+def run_labels(run_dirs):
+    """One short label per run: the part of parent/run that differs between the runs."""
+    if len({run_dir.parent for run_dir in run_dirs}) == 1:
+        return [run_dir.name for run_dir in run_dirs]
+    if len({run_dir.name for run_dir in run_dirs}) == 1:
+        return [run_dir.parent.name for run_dir in run_dirs]
+    return [f"{run_dir.parent.name}/{run_dir.name}" for run_dir in run_dirs]
 
 
 def default_output_dir(run_dirs):

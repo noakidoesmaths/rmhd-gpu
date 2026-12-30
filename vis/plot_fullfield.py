@@ -25,22 +25,24 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import run_directory
 
 AXES = {"x": 0, "y": 1, "z": 2}
 
 
 def find_snapshots(path, indices=None):
-    """The run directory and its snapshot files, from the run directory, its fullfields/ or one .h5 file.
+    """The run directory and its snapshot files.
 
-    `indices` keeps only the snapshots with these numbers (fullfield_0012.h5 is 12).
+    `path` is one .h5 snapshot, or else the run directory, its fullfields/ or any
+    other file inside it, which all give every snapshot of the run. `indices`
+    keeps only the snapshots with these numbers (fullfield_0012.h5 is 12).
     """
     path = Path(path).expanduser().resolve()
-    if path.is_file():
-        if path.suffix != ".h5":
-            raise SystemExit(f"Expected a snapshot .h5 file or a directory of snapshots; got {path}.")
+    if path.suffix == ".h5" and path.is_file():
         snapshots = [path]
         folder = path.parent
     else:
+        path = run_directory(path)
         folder = path / "fullfields" if (path / "fullfields").is_dir() else path
         snapshots = sorted(folder.glob("fullfield_*.h5"))
         if not snapshots:
@@ -62,7 +64,8 @@ def read_slices(snapshots, field, slice_dir, slice_index=None, slice_coordinate=
     middle of the box. Returns (frames, plane, extent): frames is a list of
     (snapshot number, time, step, slice) with the slice indexed (horizontal,
     vertical); plane is (index, coordinate) of the slice; extent is the imshow
-    extent of the two remaining axes, in order.
+    extent of the two remaining axes, in order. imshow draws one cell per grid
+    point, so the extent reaches half a cell beyond the first and last points.
     """
     import h5py
 
@@ -89,13 +92,16 @@ def read_slices(snapshots, field, slice_dir, slice_index=None, slice_coordinate=
                            int(np.asarray(output["step"])), data))
 
     horizontal, vertical = [coords[name] for name in AXES if name != slice_dir]
-    extent = (float(horizontal[0]), float(horizontal[-1]), float(vertical[0]), float(vertical[-1]))
+    extent = []
+    for points in (horizontal, vertical):
+        half_cell = 0.5 * (points[1] - points[0]) if len(points) > 1 else 0.5
+        extent += [float(points[0] - half_cell), float(points[-1] + half_cell)]
     return frames, (index, float(normal[index])), extent
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, its fullfields/ folder, or one snapshot .h5 file.")
+    parser.add_argument("run_dir", type=Path, help="Run directory or any file inside it; one snapshot .h5 file gives only that snapshot.")
     parser.add_argument("--field", default="psi", help="Field to plot (e.g. psi, omega, z_plus, du_par, drho).")
     parser.add_argument("--slice-dir", choices=list(AXES), default="z", help="Axis normal to the slice.")
     parser.add_argument("--slice-index", type=int, help="Grid index of the slice (default: the middle).")

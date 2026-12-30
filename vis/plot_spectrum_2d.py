@@ -38,6 +38,7 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import run_directory
 
 
 def time_averaged_spectrum_2d(csv_path, quantity, tmin=-np.inf, tmax=np.inf):
@@ -68,19 +69,17 @@ def time_averaged_spectrum_2d(csv_path, quantity, tmin=-np.inf, tmax=np.inf):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its spectra_2d.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--quantity", default="z_plus",
                         help="Energy partition to plot (default z_plus; 'total' exists for every equation set).")
-    parser.add_argument("--tmin", type=float, default=-np.inf, help="Start of the averaging window.")
-    parser.add_argument("--tmax", type=float, default=np.inf, help="End of the averaging window.")
-    parser.add_argument("--decades", type=float, default=6.0, help="Colour range of panel 1 below its maximum.")
+    parser.add_argument("--tmin", type=float, default=-np.inf, help="Start of the averaging window (default: all saved times).")
+    parser.add_argument("--tmax", type=float, default=np.inf, help="End of the averaging window (default: end of the run).")
+    parser.add_argument("--decades", type=float, default=6.0, help="Colour range of panel 1 below its maximum (default 6).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/spectrum_2d_<quantity>.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
+    run_dir = run_directory(args.run_dir)
     csv_path = run_dir / "spectra_2d.csv"
     if not csv_path.is_file():
         raise SystemExit(f"{csv_path} not found; it is written every t_out_spec2d when that is > 0.")

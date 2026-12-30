@@ -217,6 +217,43 @@ def test_plot_spectra_prl_fit_recovers_the_slope() -> None:
     assert fit_slope(k, 3.0 * k**-1.5, fit_range=(7.5, 8.0)) is None  # fewer than 3 points
 
 
+def test_plot_spectra_fits_the_time_averaged_slope(tmp_path, monkeypatch, capsys) -> None:
+    """The window (t >= 6) holds (1 + a) k^-2 and (1 - a) k^-2, so only its mean is k^-2; earlier times are k^-4."""
+    from vis import plot_spectra
+
+    with (tmp_path / "spectra.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["time", "step", "quantity", "kperp", "value"])
+        for time in range(11):
+            for k in np.arange(0.5, 10.0):
+                wiggle = 0.0 if time == 10 else 0.5 * (-1) ** time * np.sin(k)
+                value = k**-4.0 if time < 6 else (1.0 + wiggle) * k**-2.0
+                value *= 1.0 if 2.0 < k < 7.0 else 50.0  # shells outside the fit range must not matter
+                writer.writerow([time, time, "z_plus", k, value])
+                writer.writerow([time, time, "V_rho_x", k, -value])
+
+    legends = []
+
+    def inspect(fig, *, output_path, show, plt):
+        legend = fig.axes[0].get_legend()
+        legends.append([] if legend is None else [text.get_text() for text in legend.get_texts()])
+        plt.close(fig)
+
+    monkeypatch.setattr(plot_spectra, "finalize_figure", inspect)
+    plot_spectra.main([str(tmp_path), "--fit-range", "2", "7"])
+    output = capsys.readouterr().out
+    assert "z_plus: slope s=-2.0000 +/- 0.0000 (mean over t in [6, 10], 5 shells, k_perp in [2.5, 6.5])" in output
+    assert "V_rho_x" not in output  # signed flux: no fit
+    assert legends[0] == [] and any("slope $-2.00" in text for text in legends[1])
+
+    plot_spectra.main([str(tmp_path), "--quantities", "z_plus", "--fit-range", "2", "3"])
+    assert "no slope" in capsys.readouterr().out
+    plot_spectra.main([str(tmp_path), "--quantities", "z_plus"])
+    assert "slope" not in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        plot_spectra.main([str(tmp_path), "--tmin", "2"])
+
+
 def test_plot_spectra_states_splits_alternating_amplitudes(tmp_path, capsys) -> None:
     """Snapshots alternate between E = 10 k^-2 and E = k^-2; the t = 0 snapshot (E = 100 k^-2) is left out."""
     from vis.plot_spectra_states import main as plot_spectra_states_main

@@ -106,3 +106,11 @@ def test_run_directory_finds_fullfields_and_saves_into_the_run(tmp_path, monkeyp
     assert mf.main([str(tmp_path), "--dpi", "40"]) == tmp_path / "movie_fullfield_psi_z.gif"
     saved = plot_fullfield_main([str(tmp_path), "--slice-dir", "x", "--indices", "2"])
     assert saved == [tmp_path / "fullfield_psi_x" / "psi_x_0002.png"]
+
+
+def test_slice_extent_reaches_half_a_cell_beyond_the_grid_points(tmp_path):
+    _write_snapshot(tmp_path / "fullfield_0001.h5", field=np.zeros((8, 8, 8)), time=0.0, step=0)
+    _, _, extent = read_slices([tmp_path / "fullfield_0001.h5"], "psi", "z")
+    # Points at 0, h, ..., 7h with h = 2 pi / 8: imshow then centres each cell on its point.
+    half_cell = np.pi / 8
+    np.testing.assert_allclose(extent, [-half_cell, 2 * np.pi - half_cell] * 2)

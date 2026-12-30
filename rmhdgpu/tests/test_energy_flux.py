@@ -23,7 +23,6 @@ from rmhdgpu.runfile import dump_toml, resolve_run_settings
 from rmhdgpu.state import State
 from rmhdgpu.workspace import Workspace
 
-# vA = 1: the drho energy weight of the rho set is only exact there (see its derived_parameters).
 PHYSICS = {"vA": 1.0, "cs2_over_vA2": 0.4, "g": 0.35, "K_p0": 0.9, "K_rho0": 2.1}
 NOKIA_SETS = ("inhomogeneous_rmhd_rho", "inhomogeneous_rmhd_s")
 

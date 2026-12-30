@@ -104,7 +104,7 @@ def test_forcing_events_csv_and_plot_script_end_to_end(tmp_path):
         assert col in scal_rows[-1]
 
     out_png = plot_forcing_modes_main([str(run_dir)])
-    assert out_png == run_dir / "forcing_modes_pileup.png"
+    assert out_png == run_dir / "forcing_modes.png"
     assert out_png.is_file() and out_png.stat().st_size > 0
 
     # Fallback path when forcing_events.csv is absent (reads scalar_diagnostics.csv).

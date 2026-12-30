@@ -8,13 +8,18 @@ is the same red with the same symbol in every plot:
     COLORS[name], LABELS[name]     name = z_plus, z_minus, du_par, db_par, drho,
                                    total, compressive, the reservoirs w_* and
                                    the budget terms (buoyancy, dissipation, ...)
+    ZERO_LINE, REFERENCE_LINE,     the line at zero, a reference value, and the
+    WINDOW_BAND                    shaded averaging window
 
 Conventions shared by all scripts (see vis/plot_kpar0_energy.py):
 
-    - the run directory is the positional argument (a CSV inside it also works)
+    - the run directory is the positional argument (any file inside it also works)
     - the figure is saved to RUN_DIRECTORY/<script name without plot_>.png
       unless --output is given; --show also displays it (e.g. in Spyder)
-    - the time axis is labelled "time"; time windows are --tmin / --tmax
+    - the time axis is labelled "time"; time windows are --tmin / --tmax, and the
+      help text of each script says what they default to
+    - `parser.error` reports a bad command-line value; `raise SystemExit(message)`
+      reports missing or unusable run data
     - the figure title is `run_name(run_dir) + ": what is plotted"`
 
 Without `--show`, scripts use the noninteractive `Agg` backend so they work as
@@ -85,10 +90,23 @@ COLORS = {
     "acr_g": "tab:purple",
     "acr_B": "tab:olive",
     "acr_th": "tab:brown",
+    # Heating channels made of several budget terms (vis/plot_net_heating.py, plot_dcf_ccr_acr.py).
+    "pressure_work": "tab:green",
+    "dcf_acr": "tab:orange",
+    # Sign of a budget term: energy added, energy removed.
+    "gain": "tab:green",
+    "loss": "tab:red",
     # Measured value against a closure estimate.
     "measured": "black",
     "predicted": "tab:purple",
 }
+
+# Lines and shading that mean the same thing in every plot, used as e.g.
+# ax.axhline(0.0, **ZERO_LINE). A reference line marks a value to compare with,
+# such as chi_A = 1; the window band shades the times that were averaged over.
+ZERO_LINE = {"color": "black", "lw": 0.6}
+REFERENCE_LINE = {"color": "0.5", "ls": ":", "lw": 1.0}
+WINDOW_BAND = {"color": "0.92", "zorder": 0}
 
 # One label per quantity, as matplotlib mathtext.
 LABELS = {
@@ -122,6 +140,7 @@ LABELS = {
     "acr_B": r"ACR, magnetic ($-v_A^2 \mathcal{K}_{B0} V_{\psi,x}$)",
     "acr_th": "ACR, thermal",
     # Fluxes across the background gradient.
+    "pressure_work": r"pressure work ($-\tilde V_\psi\cdot\nabla p$)",
     "V_rho_x": r"$V_{\rho,x} = \langle(\delta\rho/\rho_0)\,\delta u_x\rangle$",
     "V_psi_x_db_par": r"$\langle(\delta B_\parallel/B_0)\,\delta u_x\rangle$, part of $V_{\psi,x}$",
     "V_psi_x_du_par": r"$-\langle(\delta u_\parallel/v_A)\,\delta B_x/B_0\rangle$, part of $V_{\psi,x}$",

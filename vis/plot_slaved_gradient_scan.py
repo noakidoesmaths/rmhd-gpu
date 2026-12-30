@@ -38,7 +38,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot
+from vis._matplotlib import COLORS, LABELS, REFERENCE_LINE, finalize_figure, import_pyplot
 from vis.run_quantities import (
     AMPLITUDE_LABELS, DEFAULT_LPERP_MODE, FIELDS, LPERP_LABELS, add_lperp_arg,
     default_output_dir, load_run, resolve_run_dirs, run_window, write_summary_csv,
@@ -115,16 +115,16 @@ def fit_line(x, y):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("paths", nargs="+", help="Run directories; quoted wildcards are supported.")
+    parser.add_argument("paths", nargs="+", help="Run directories, or any file inside one; quoted wildcards are fine.")
     parser.add_argument("--fields", nargs="+", choices=FIELDS, default=list(FIELDS),
                         help="Which figures to draw, one per field; default all three.")
     parser.add_argument("--zminus", action="store_true",
                         help="Also draw measured against estimated z-/z+ (Eq. 73).")
     parser.add_argument("--parameter", choices=("g", "K_p0", "K_rho0"), help="The scanned parameter, for the titles.")
-    parser.add_argument("--tmin", type=float, help="Start of the averaging window.")
-    parser.add_argument("--tmax", type=float, help="End of the averaging window; default: end of the run.")
+    parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of each run).")
+    parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--tail-fraction", type=float, default=0.4,
-                        help="Without --tmin, average this final fraction of each run; default 0.4.")
+                        help="Without --tmin, average this final fraction of each run (default 0.4).")
     add_lperp_arg(parser)
     parser.add_argument("--output", type=Path,
                         help="Base image path; each figure adds _<field> to its name and the CSV takes its "
@@ -141,8 +141,8 @@ def main(argv=None):
             if args.zminus:
                 zminus_points.append(read_zminus_run(run_dir, **window_args))
     except (OSError, ValueError) as error:
-        parser.error(str(error))
-    output = args.output or default_output_dir(run_dirs) / "slaved_gradient_scan.png"
+        raise SystemExit(str(error)) from None
+    output = (args.output or default_output_dir(run_dirs) / "slaved_gradient_scan.png").expanduser().resolve()
     write_summary_csv(points, output.with_suffix(".csv"))
 
     starts = [point["t_start"] for point in points]
@@ -204,7 +204,7 @@ def main(argv=None):
             y = np.array([p["measured_ratio"] for p in kept])
             ax.scatter(x, y, color=color, s=45, zorder=3, label="runs")
             bounds = np.array([min(x.min(), y.min()) / 1.5, max(x.max(), y.max()) * 1.5])
-            ax.plot(bounds, bounds, color="0.5", ls=":", label=r"$y = x$")
+            ax.plot(bounds, bounds, **REFERENCE_LINE, label=r"$y = x$")
             fit = fit_line(np.log10(x), np.log10(y))
             if fit is not None:
                 slope, intercept = fit

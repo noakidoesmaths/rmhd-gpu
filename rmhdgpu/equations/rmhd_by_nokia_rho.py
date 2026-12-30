@@ -139,9 +139,10 @@ def derived_parameters(params: Any) -> inhomo_rmhd_parameters:
     #
     # Negative N^2 is unstable stratification. K_p0 cancels out entirely.
     N_sq = g * K_rho0 - g**2 / (vA**2 * (1.0 + chi))
-    
-    
-    dbpar_energy_weight = 1 / alpha
+
+    # du_par_t = vA^2 dz(db_par) and db_par_t = alpha dz(du_par), and the matching
+    # brackets, conserve |du_par|^2 + w |db_par|^2 only for w = vA^2/alpha.
+    dbpar_energy_weight = vA**2 / alpha
     entropy_energy_weight = cs2/(gamma**2 * (gamma - 1))
 
     K_s = K_p0 - gamma * K_rho0
@@ -745,11 +746,8 @@ def compute_conserved_quantity_budgets(
     Always returns `total_energy`, `w_plus` and `w_minus`. With `fft` and
     `workspace` it also returns the compressive reservoirs `w_par_u`,
     `w_par_b`, `w_p` and `w_s` (see `channels.reservoir_budgets`), whose
-    nonlinear exchange term needs one Poisson bracket.
-
-    Caveat: the reservoirs use the physical db_par weight vA^2/alpha, but this
-    module's `total_energy` weights db_par by 1/alpha, so the six reservoirs
-    add up to `total_energy` only when vA = 1.
+    nonlinear exchange term needs one Poisson bracket. The six reservoirs add up
+    to `total_energy`.
     """
 
     p = derived_parameters(params)

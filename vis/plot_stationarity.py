@@ -38,13 +38,15 @@ import argparse
 import sys
 from pathlib import Path
 
-import numpy as np
-
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import budget_rates, budget_rows, read_columns, time_window, write_summary_csv
+import numpy as np
+
+from vis._matplotlib import COLORS, LABELS, WINDOW_BAND, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import (
+    budget_rates, budget_rows, read_columns, run_directory, time_window, write_summary_csv,
+)
 
 DEFAULT_QUANTITIES = ("total_energy", "w_plus", "w_minus", "drho_rms")
 # Label and colour of the default quantities that are not plain LABELS / COLORS entries.
@@ -85,26 +87,27 @@ def correlation_time(time, values):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
-    parser.add_argument("--tmin", type=float, help="Start of the window (default: the last 40%% of the run).")
-    parser.add_argument("--tmax", type=float, help="End of the window (default: the end of the run).")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
+    parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of the run).")
+    parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--quantities", nargs="+", default=list(DEFAULT_QUANTITIES), metavar="COLUMN",
                         help="scalar_diagnostics.csv columns to test (default: %(default)s; missing ones are skipped).")
-    parser.add_argument("--blocks", type=int, default=4, help="Number of block means to draw (default: 4).")
+    parser.add_argument("--blocks", type=int, default=5, help="Number of block means to draw (default 5).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/stationarity.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
+    run_dir = run_directory(args.run_dir)
     output = (args.output or run_dir / "stationarity.png").expanduser().resolve()
 
-    columns = read_columns(run_dir / "scalar_diagnostics.csv")
-    time = columns["time"]
-    window = time_window(time, tmin=args.tmin, tmax=args.tmax)
-    window_start, window_end = time[window][0], time[window][-1]
-    window_length = window_end - window_start
+    try:
+        columns = read_columns(run_dir / "scalar_diagnostics.csv")
+        time = columns["time"]
+        window = time_window(time, tmin=args.tmin, tmax=args.tmax)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    t_start, t_end = time[window][0], time[window][-1]
+    window_length = t_end - t_start
 
     quantities = [name for name in args.quantities if name in columns]
     skipped = [name for name in args.quantities if name not in columns]
@@ -130,7 +133,7 @@ def main(argv=None):
         n_independent = window_length / (2 * tau) if tau > 0 else np.inf
         error_of_mean = std / np.sqrt(n_independent)
 
-        midpoint = window_start + window_length / 2
+        midpoint = t_start + window_length / 2
         first_half = values[window_time < midpoint].mean()
         second_half = values[window_time >= midpoint].mean()
         # Each half holds half of the independent samples, so its mean has error
@@ -152,7 +155,7 @@ def main(argv=None):
             "steady": drift_sigma < 2,
         })
 
-    print(f"\nWindow t = {window_start:g} to {window_end:g} (length {window_length:g})")
+    print(f"\nWindow t = {t_start:g} to {t_end:g} (length {window_length:g})")
     print(f"{'quantity':>14} {'mean':>10} {'std/mean':>9} {'tau':>7} {'N indep':>8} "
           f"{'error/mean':>10} {'drift':>8} {'sigma':>6}  verdict")
     for row in results:
@@ -171,7 +174,8 @@ def main(argv=None):
         residual = rates.pop("residual")
         terms = {term: rate for term, rate in rates.items() if rate != 0.0}  # drop terms that are off
         dissipation = abs(rates.get("dissipation", np.nan))
-        imbalance = measured / dissipation
+        # A run without dissipation has no rate to compare the net change with.
+        imbalance = measured / dissipation if dissipation > 0.0 else np.nan
         print("\nWindow-averaged d(total_energy)/dt:")
         for term, rate in terms.items():
             print(f"  {term:>14} {rate:+.4e}")
@@ -192,15 +196,15 @@ def main(argv=None):
         label, color = LABEL_AND_COLOR.get(name, (LABELS.get(name, name), COLORS.get(name)))
         ax = axes[name]
         ax.plot(time, columns[name], color=color, lw=1)
-        ax.axvspan(window_start, window_end, color="0.92", zorder=0, label="window")
+        ax.axvspan(t_start, t_end, **WINDOW_BAND, label="window")
 
         # Window mean and its error band.
         mean, error = row["mean"], row["error_of_mean"]
-        ax.hlines(mean, window_start, window_end, color="k", lw=1.5, label="window mean")
-        ax.fill_between([window_start, window_end], mean - error, mean + error, color="k", alpha=0.15, lw=0)
+        ax.hlines(mean, t_start, t_end, color="k", lw=1.5, label="window mean")
+        ax.fill_between([t_start, t_end], mean - error, mean + error, color="k", alpha=0.15, lw=0)
 
         # Block means: each block holds 1/blocks of the independent samples.
-        block_edges = np.linspace(window_start, window_end, args.blocks + 1)
+        block_edges = np.linspace(t_start, t_end, args.blocks + 1)
         block_error = row["std"] / np.sqrt(row["n_independent"] / args.blocks)
         for start, end in zip(block_edges[:-1], block_edges[1:]):
             in_block = window & (time >= start) & (time <= end)
@@ -221,7 +225,7 @@ def main(argv=None):
         values = list(terms.values()) + [measured, residual]
         colors = [COLORS.get(term, "0.5") for term in terms] + [COLORS["measured"], "0.75"]
         ax_budget.barh(labels, values, color=colors)
-        ax_budget.axvline(0, color="k", lw=0.8)
+        ax_budget.axvline(0.0, **ZERO_LINE)
         ax_budget.invert_yaxis()
         ax_budget.grid(axis="y", visible=False)
         ax_budget.set(xlabel="window-averaged rate of change of total energy",
@@ -229,7 +233,7 @@ def main(argv=None):
     else:
         ax_budget.set_axis_off()
 
-    fig.suptitle(f"{run_name(run_dir)}: stationarity over t = {window_start:g} to {window_end:g}")
+    fig.suptitle(f"{run_name(run_dir)}: stationarity over t = {t_start:g} to {t_end:g}")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)
     return output
 

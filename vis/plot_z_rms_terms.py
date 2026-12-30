@@ -33,7 +33,6 @@ W-, the three slow-mode energies together, W_s) without d_t W or residual.
 """
 
 import argparse
-import csv
 import sys
 from pathlib import Path
 
@@ -43,15 +42,15 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from rmhdgpu.diagnostics.z_profiles import Z_PROFILE_LOCAL_BUDGETS
-from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import write_summary_csv
+from vis._matplotlib import COLORS, LABELS, WINDOW_BAND, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import read_z_profiles, run_directory, saved_alfven_speed, write_summary_csv
 
 SLOW_LABEL = r"$W_\parallel^u + W_\parallel^B + W^p$"  # the older runs' combined slow-mode budget
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its z_profiles.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of the run).")
     parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--vA", type=float, default=None,
@@ -61,52 +60,42 @@ def main(argv=None):
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
-    output = args.output or run_dir / "z_rms_terms.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "z_rms_terms.png").expanduser().resolve()
 
     # Read the profiles into arrays of shape (time, z).
-    csv_path = run_dir / "z_profiles.csv"
-    if not csv_path.is_file():
-        raise SystemExit(f"{csv_path} not found; it is written every t_out_prof (default: t_out_spec) when that is > 0.")
-    with csv_path.open("r", encoding="utf-8", newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    times = np.unique([float(row["time"]) for row in rows])
-    zs = np.unique([float(row["z"]) for row in rows])
-    data = {}
-    for row in rows:
-        values = data.setdefault(row["quantity"], np.full((times.size, zs.size), np.nan))
-        values[np.searchsorted(times, float(row["time"])), np.searchsorted(zs, float(row["z"]))] = float(row["value"])
+    try:
+        times, z, profiles = read_z_profiles(run_dir)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
 
     # Each budget: {term: (time, z) array}, plus its d_t W(z) when the run saved it.
     budgets, rates = {}, {}
-    if "w_plus_dt" in data:
+    if "w_plus_dt" in profiles:
         for energy, terms in Z_PROFILE_LOCAL_BUDGETS.items():
-            budgets[energy] = {term: data[f"{energy}_{term}"] for term in terms}
-            rates[energy] = data[f"{energy}_dt"]
+            budgets[energy] = {term: profiles[f"{energy}_{term}"] for term in terms}
+            rates[energy] = profiles[f"{energy}_dt"]
     else:
         # Older runs: transport from the W± profiles, slow-mode energies only together.
-        vA = args.vA
+        vA = args.vA if args.vA is not None else saved_alfven_speed(run_dir)
         if vA is None:
-            with (run_dir / "scalar_diagnostics.csv").open("r", encoding="utf-8", newline="") as handle:
-                vA = float(next(csv.DictReader(handle))["vA"])
-        Lz = zs.size * (zs[1] - zs[0])
-        k = 2.0 * np.pi * np.fft.rfftfreq(zs.size, d=Lz / zs.size)
+            raise SystemExit(f"{run_dir} has no saved vA; give it with --vA.")
+        k = 2.0 * np.pi * np.fft.rfftfreq(z.size, d=z[1] - z[0])
 
         def d_dz(profile):
-            return np.fft.irfft(1j * k * np.fft.rfft(profile, axis=1), n=zs.size, axis=1)
+            return np.fft.irfft(1j * k * np.fft.rfft(profile, axis=1), n=z.size, axis=1)
 
         budgets = {
-            "w_plus": {"transport": -vA * d_dz(data["w_plus"]), "buoyancy": data["w_plus_buoyancy"],
-                       "dissipation": data.get("w_plus_dissipation")},
-            "w_minus": {"transport": vA * d_dz(data["w_minus"]), "buoyancy": data["w_minus_buoyancy"],
-                        "dissipation": data.get("w_minus_dissipation")},
-            "slow": {"transport": -d_dz(data["slow_flux"]), "drive_KB": data["w_par_u_drive_KB"],
-                     "drive_KBKp": data["w_par_bp_drive_KBKp"], "dissipation": data.get("slow_dissipation")},
-            "w_s": {"drive_Ks": data["w_s_drive_Ks"], "dissipation": data.get("w_s_dissipation")},
+            "w_plus": {"transport": -vA * d_dz(profiles["w_plus"]), "buoyancy": profiles["w_plus_buoyancy"],
+                       "dissipation": profiles.get("w_plus_dissipation")},
+            "w_minus": {"transport": vA * d_dz(profiles["w_minus"]), "buoyancy": profiles["w_minus_buoyancy"],
+                        "dissipation": profiles.get("w_minus_dissipation")},
+            "slow": {"transport": -d_dz(profiles["slow_flux"]), "drive_KB": profiles["w_par_u_drive_KB"],
+                     "drive_KBKp": profiles["w_par_bp_drive_KBKp"], "dissipation": profiles.get("slow_dissipation")},
+            "w_s": {"drive_Ks": profiles["w_s_drive_Ks"], "dissipation": profiles.get("w_s_dissipation")},
         }
-        budgets = {name: {t: v for t, v in terms.items() if v is not None} for name, terms in budgets.items()}
+        budgets = {name: {term: values for term, values in terms.items() if values is not None}
+                   for name, terms in budgets.items()}
 
     # Saved profiles to average over: by default the last 40% of the run. Each
     # profile is a full sample on its own, so one profile is enough.
@@ -148,7 +137,7 @@ def main(argv=None):
             residual = rates[budget] - sum(terms.values())
             table.append(table_row(budget, "dt", rms(rates[budget]), float(np.mean(rates[budget][window])), np.nan))
             table.append(table_row(budget, "residual", rms(residual), float(np.mean(residual[window])), np.nan))
-        ax.axvspan(t_start, t_end, color="0.9", zorder=0)
+        ax.axvspan(t_start, t_end, **WINDOW_BAND)
         ax.ticklabel_format(axis="y", style="sci", scilimits=(-2, 3))
         ax.set(title=f"{LABELS.get(budget, SLOW_LABEL)} budget", xlabel="time", ylabel="rms over z")
         ax.legend(title="share of summed rms in window")

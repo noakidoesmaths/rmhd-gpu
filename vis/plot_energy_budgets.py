@@ -37,17 +37,34 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import RESERVOIRS, read_columns
+from vis._matplotlib import COLORS, LABELS, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import RESERVOIRS, merged_interval_ends, merged_rate, read_columns, run_directory
+
+
+def draw_budget(ax, t_mid, rates, measured, residual, hidden_terms):
+    """One reservoir's budget: every term that is not hidden, the measured d_t W and the residual."""
+    for term, rate in rates.items():
+        if term not in hidden_terms:
+            # Forcing is large and noisy in a forced run, so it is drawn lighter to
+            # keep the other terms readable underneath it.
+            ax.plot(t_mid, rate, color=COLORS.get(term), ls="--" if term == "exchange_nl" else "-",
+                    alpha=0.45 if term == "forcing" else 1.0, label=LABELS.get(term, term))
+    # Measured d_t W thin, finely dashed and drawn under the terms, so it does
+    # not hide them; the residual stays dark on top.
+    ax.plot(t_mid, measured, color="0.5", ls=(0, (2, 2)), lw=0.8, zorder=1, label=r"measured $d_tW$")
+    ax.plot(t_mid, residual, color="black", lw=3.0, label="residual")
+    ax.axhline(0.0, **ZERO_LINE)
+    ax.ticklabel_format(axis="y", style="sci", scilimits=(-2, 3))
+    ax.legend()
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--average", type=int, default=1, metavar="N",
                         help="Merge every N output intervals into one (default 1: as saved).")
-    parser.add_argument("--tmin", type=float, help="First time to plot.")
-    parser.add_argument("--tmax", type=float, help="Last time to plot.")
+    parser.add_argument("--tmin", type=float, help="First time to plot (default: all saved times).")
+    parser.add_argument("--tmax", type=float, help="Last time to plot (default: end of the run).")
     parser.add_argument("--hide", nargs="*", default=["projection"], metavar="TERM",
                         help="Budget terms not to draw (default: projection; pass --hide alone to draw all). "
                              "The residual still includes them.")
@@ -57,30 +74,24 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/energy_budgets.png.")
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
+    if args.average < 1:
+        parser.error("--average must be at least 1.")
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
-    output = args.output or run_dir / "energy_budgets.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "energy_budgets.png").expanduser().resolve()
 
-    columns = read_columns(run_dir / "scalar_diagnostics.csv")
+    try:
+        columns = read_columns(run_dir / "scalar_diagnostics.csv")
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     missing = [name for name in RESERVOIRS if f"{name}_rhs_total" not in columns]
     if missing:
         raise SystemExit(f"{run_dir}/scalar_diagnostics.csv has no budget columns for {', '.join(missing)}; "
                          "rerun with a version that writes the energy reservoirs.")
     time = columns["time"]
 
-    # Interval ends kept after merging every N intervals: rows 0, N, 2N, ...
-    # The rate of a term over a merged interval is the integral of its
-    # interval averages, sum(rate_i dt_i), over the merged length.
-    step = max(args.average, 1)
-    ends = np.arange(0, time.size, step)
-    interval = np.diff(time, prepend=time[0])  # dt_i for row i; row 0 has none
-
-    def merged_rate(series):
-        integral = np.cumsum(series * interval)
-        return np.diff(integral[ends]) / np.diff(time[ends])
-
+    # Merge every N output intervals; each point sits at the middle of its merged interval.
+    ends = merged_interval_ends(time, args.average)
     t_mid = 0.5 * (time[ends][1:] + time[ends][:-1])
     shown = np.ones(t_mid.size, dtype=bool)
     if args.tmin is not None:
@@ -90,36 +101,18 @@ def main(argv=None):
     if not shown.any():
         raise SystemExit("No output intervals in the requested time range.")
 
-    # Every term, the measured d_t W and the residual of each reservoir.
+    # Every term, the measured d_t W and the residual of each reservoir, in the plotted range.
     budgets = {}
     for name in RESERVOIRS:
         prefix = f"{name}_rhs_"
         terms = sorted(col[len(prefix):] for col in columns if col.startswith(prefix) and col != prefix + "total")
         terms = [term for term in terms if np.any(columns[prefix + term][1:] != 0.0)]
-        rates = {term: merged_rate(columns[prefix + term]) for term in terms}
-        measured = np.diff(columns[name][ends]) / np.diff(time[ends])
+        rates = {term: merged_rate(columns[prefix + term], time, ends)[shown] for term in terms}
+        measured = (np.diff(columns[name][ends]) / np.diff(time[ends]))[shown]
         residual = measured - sum(rates.values()) if rates else measured
         budgets[name] = (rates, measured, residual)
 
-    def draw_budget(ax, name):
-        """The drawn terms, the measured d_t W and the residual of one reservoir."""
-        rates, measured, residual = budgets[name]
-        for term, rate in rates.items():
-            if term not in args.hide:
-                # Forcing is large and noisy in a forced run, so it is drawn lighter to
-                # keep the other terms readable underneath it.
-                ax.plot(t_mid[shown], rate[shown], color=COLORS.get(term), ls="--" if term == "exchange_nl" else "-",
-                        alpha=0.45 if term == "forcing" else 1.0, label=LABELS.get(term, term))
-        # Measured d_t W thin, finely dashed and drawn under the terms, so it does
-        # not hide them; the residual stays dark on top.
-        ax.plot(t_mid[shown], measured[shown], color="0.5", ls=(0, (2, 2)), lw=0.8, zorder=1,
-                label=r"measured $d_tW$")
-        ax.plot(t_mid[shown], residual[shown], color="black", lw=3.0, label="residual")
-        ax.axhline(0.0, color="black", lw=0.6)
-        ax.ticklabel_format(axis="y", style="sci", scilimits=(-2, 3))
-        ax.legend()
-
-    merged = f", every {step} output intervals merged" if step > 1 else ""
+    merged = f", every {args.average} output intervals merged" if args.average > 1 else ""
     hidden = [term for term in args.hide if any(f"_rhs_{term}" in col for col in columns)]
     if hidden:
         merged += f" ({', '.join(hidden)} not drawn)"
@@ -127,7 +120,7 @@ def main(argv=None):
     plt = import_pyplot(show=args.show)
     fig, axes = plt.subplots(2, 3, figsize=(17, 9.5), sharex=True)
     for ax, name in zip(axes.flat, RESERVOIRS):
-        draw_budget(ax, name)
+        draw_budget(ax, t_mid[shown], *budgets[name], args.hide)
         ax.set_title(f"{LABELS[name]} budget")
     for ax in axes[-1]:
         ax.set_xlabel("time")
@@ -144,7 +137,7 @@ def main(argv=None):
                                                        gridspec_kw={"height_ratios": [1, 2]})
             ax_energy.plot(time[window], columns[name][window], color=COLORS[name], lw=2)
             ax_energy.set_ylabel(LABELS[name])
-            draw_budget(ax_budget, name)
+            draw_budget(ax_budget, t_mid[shown], *budgets[name], args.hide)
             ax_budget.set(xlabel="time", ylabel="rate of change")
             fig.suptitle(f"{run_name(run_dir)}: {LABELS[name]} and its budget{merged}")
             finalize_figure(fig, output_path=output.with_name(f"{output.stem}_{name}{output.suffix}"),

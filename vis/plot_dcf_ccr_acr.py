@@ -64,13 +64,16 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import budget_rows, load_parameters, read_columns, write_summary_csv
+from vis._matplotlib import COLORS, LABELS, WINDOW_BAND, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import (
+    budget_rows, interval_mean, load_parameters, merged_interval_ends, merged_rate, read_columns,
+    run_directory, write_summary_csv,
+)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of the run).")
     parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--average", type=int, default=1, metavar="N",
@@ -79,13 +82,18 @@ def main(argv=None):
                         help="Image path; default: RUN_DIRECTORY/dcf_ccr_acr.png. The CSV goes next to it.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
+    if args.average < 1:
+        parser.error("--average must be at least 1.")
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
-    output = args.output or run_dir / "dcf_ccr_acr.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "dcf_ccr_acr.png").expanduser().resolve()
 
-    columns = read_columns(run_dir / "scalar_diagnostics.csv")
+    try:
+        columns = read_columns(run_dir / "scalar_diagnostics.csv")
+        p = load_parameters(run_dir)
+        rows = budget_rows(columns["time"], tmin=args.tmin, tmax=args.tmax)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     needed = ["w_plus_rhs_buoyancy", "w_minus_rhs_buoyancy", "w_plus_rhs_dissipation",
               "total_energy_rhs_acr_B", "total_energy_rhs_acr_g", "total_energy_rhs_acr_th"]
     missing = [name for name in needed if name not in columns]
@@ -104,7 +112,6 @@ def main(argv=None):
     }
     # Y_U = 0 and p div(V~_psi) = 0 in this box, but V~_psi . grad(p) is not
     # (see the module docstring): Q_ACR = Y_B + Y_g - (g - vA^2 K_b0) V_psi_x.
-    p = load_parameters(run_dir)
     pressure_gradient = p.g - p.vA**2 * p.K_b0  # = chi vA^2 K_p0 / gamma by force balance
     # K_b0 = g/vA^2 - chi K_p0/gamma can come out as round-off (~1e-18) when the
     # input balances g against K_p0; dividing acr_B by that would amplify CSV rounding.
@@ -121,20 +128,7 @@ def main(argv=None):
     channels["Q_ACR"] = channels["Y_B"] + channels["Y_g"] + channels["pressure_work"]
 
     # Window means, each row weighted by its interval.
-    rows = budget_rows(time, tmin=args.tmin, tmax=args.tmax)
-    interval = time[rows] - time[rows - 1]
-    means = {name: float(np.sum(series[rows] * interval) / interval.sum()) for name, series in channels.items()}
-
-    # Merge every N intervals for plotting: the merged rate is the integral over the merged length.
-    step = max(args.average, 1)
-    ends = np.arange(0, time.size, step)
-    dt_rows = np.diff(time, prepend=time[0])
-    t_mid = 0.5 * (time[ends][1:] + time[ends][:-1])
-
-    def merged(series):
-        integral = np.cumsum(series * dt_rows)
-        return np.diff(integral[ends]) / np.diff(time[ends])
-
+    means = {name: interval_mean(series, time, rows) for name, series in channels.items()}
     t_start, t_end = time[rows[0] - 1], time[rows[-1]]
     write_summary_csv([{"channel": name, "window_mean": f"{value:.10e}", "t_start": t_start, "t_end": t_end}
                        for name, value in means.items()], output.with_suffix(".csv"))
@@ -142,27 +136,31 @@ def main(argv=None):
     plt = import_pyplot(show=args.show)
     fig, (ax_dcf, ax_ccr, ax_acr) = plt.subplots(1, 3, figsize=(18, 5.5), sharex=True)
 
-    def draw(ax, name, label, color, ls="-", lw=1.0):
-        """One channel, merged for plotting, with its window mean in the legend."""
-        ax.plot(t_mid, merged(channels[name]), color=color, ls=ls, lw=lw, label=f"{label}, mean {means[name]:.2e}")
-
-    draw(ax_dcf, "Q_DCF", r"$Q_{DCF} = -\frac{g}{2}\langle\delta\rho\, z^+_x\rangle$", COLORS["buoyancy"], lw=1.8)
-    draw(ax_ccr, "Q_CCR", r"$Q_{CCR} = -D^+$ ($W^+$ dissipation)", COLORS["dissipation"], lw=1.8)
-    draw(ax_ccr, "reflection_z_minus", r"reflection: $z^-$ created, $\frac{g}{2}\langle\delta\rho\, z^-_x\rangle$",
-         COLORS["z_minus"], ls="--")
-    draw(ax_acr, "Q_ACR", r"$Q_{ACR} = g\,(V_{\rho,x} - V_{\psi,x})$", COLORS["total"], lw=1.8)
-    draw(ax_acr, "Y_B", r"$Y_B$ (magnetic)", "tab:orange")
-    draw(ax_acr, "Y_g", r"$Y_g$ (potential)", "tab:purple")
-    draw(ax_acr, "pressure_work", r"$-\tilde V_\psi\cdot\nabla p$ (pressure work)", "tab:green")
-    draw(ax_acr, "Y_th", r"$Y_{th}$ (thermal, not in $Q_{ACR}$)", "tab:brown", ls="--")
+    # Each heating channel is thick. Dashed lines are not heating: the z- source in the
+    # CCR panel, and the thermal part of the ACR panel. Each legend entry has its window mean.
+    ends = merged_interval_ends(time, args.average)
+    t_mid = 0.5 * (time[ends][1:] + time[ends][:-1])
+    for ax, name, label, color, style, width in (
+        (ax_dcf, "Q_DCF", r"$Q_{DCF} = -\frac{g}{2}\langle\delta\rho\, z^+_x\rangle$", COLORS["buoyancy"], "-", 1.8),
+        (ax_ccr, "Q_CCR", r"$Q_{CCR} = -D^+$ ($W^+$ dissipation)", COLORS["dissipation"], "-", 1.8),
+        (ax_ccr, "reflection_z_minus", r"reflection: $z^-$ created, $\frac{g}{2}\langle\delta\rho\, z^-_x\rangle$",
+         COLORS["z_minus"], "--", 1.0),
+        (ax_acr, "Q_ACR", r"$Q_{ACR} = g\,(V_{\rho,x} - V_{\psi,x})$", COLORS["total"], "-", 1.8),
+        (ax_acr, "Y_B", LABELS["acr_B"], COLORS["acr_B"], "-", 1.0),
+        (ax_acr, "Y_g", LABELS["acr_g"], COLORS["acr_g"], "-", 1.0),
+        (ax_acr, "pressure_work", LABELS["pressure_work"], COLORS["pressure_work"], "-", 1.0),
+        (ax_acr, "Y_th", LABELS["acr_th"] + r" (not in $Q_{ACR}$)", COLORS["acr_th"], "--", 1.0),
+    ):
+        ax.plot(t_mid, merged_rate(channels[name], time, ends), color=color, ls=style, lw=width,
+                label=f"{label}, mean {means[name]:.2e}")
     for ax, title in zip((ax_dcf, ax_ccr, ax_acr), ("DCF", "CCR", "ACR")):
-        ax.axhline(0.0, color="black", lw=0.6)
-        ax.axvspan(t_start, t_end, color="0.92", zorder=0)
+        ax.axhline(0.0, **ZERO_LINE)
+        ax.axvspan(t_start, t_end, **WINDOW_BAND)
         ax.ticklabel_format(axis="y", style="sci", scilimits=(-2, 3))
         ax.set(title=title, xlabel="time", ylabel="rate")
         ax.legend()
 
-    merged_note = f", every {step} output intervals merged" if step > 1 else ""
+    merged_note = f", every {args.average} output intervals merged" if args.average > 1 else ""
     fig.suptitle(f"{run_name(run_dir)}: DCF, CCR and ACR heating{merged_note} "
                  f"(window t = {t_start:.3g} to {t_end:.3g})")
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)

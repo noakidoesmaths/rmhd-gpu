@@ -21,6 +21,7 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import finalize_figure, import_pyplot, run_name
+from vis.run_quantities import run_directory
 from vis._snapshots import energy_densities, load_grid
 
 MODES_SHOWN = 8    # the maps show mode numbers -8 ... 8 in kx and ky
@@ -56,16 +57,14 @@ def kxky_energy_maps(run_dir, index=-1):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir", type=Path,
-                        help="Run directory with fullfields/ and input_copy.input (or a file inside it).")
+                        help="Run directory, or any file inside it; needs fullfields/ and input_copy.input.")
     parser.add_argument("--index", type=int, default=-1, help="Which snapshot, counted from 0 (default: the last).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/kpar0_maps.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # a file inside the run was given
-        run_dir = run_dir.parent
-    output = args.output or run_dir / "kpar0_maps.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "kpar0_maps.png").expanduser().resolve()
     time, kx, ky, kpar0_map, waves_map = kxky_energy_maps(run_dir, args.index)
 
     plt = import_pyplot(show=args.show)

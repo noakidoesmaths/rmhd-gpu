@@ -24,16 +24,16 @@ import argparse
 import sys
 from pathlib import Path
 
-import numpy as np
-from matplotlib.ticker import FormatStrFormatter
-
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
+import numpy as np
+from matplotlib.ticker import FormatStrFormatter
+
+from vis._matplotlib import COLORS, REFERENCE_LINE, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import (
-    LPERP_LABELS, add_lperp_arg, elsasser_rms, read_columns, resolve_lperp,
-    safe_divide, time_window, turbulence_strength,
+    LPERP_LABELS, add_lperp_arg, elsasser_rms, read_columns, resolve_lperp, run_directory, safe_divide,
+    time_window, turbulence_strength,
 )
 
 ROUNDOFF = 1e-8
@@ -47,18 +47,21 @@ BASE_REQUIRED_COLUMNS = (
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     add_lperp_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/chi_rhs.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    csv_path = run_dir if run_dir.is_file() else run_dir / "scalar_diagnostics.csv"
-    run_dir = csv_path.parent
-    output = args.output or run_dir / "chi_rhs.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "chi_rhs.png").expanduser().resolve()
 
-    columns = read_columns(csv_path)
+    csv_path = run_dir / "scalar_diagnostics.csv"
+    try:
+        columns = read_columns(csv_path)
+        late = time_window(columns["time"])  # last 40% of the run, for the mean ratio in the legend
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     required = BASE_REQUIRED_COLUMNS + (("k_perp_plus", "k_perp_minus") if args.lperp_mode == "mean" else ())
     missing = [name for name in required if name not in columns]
     if missing:
@@ -80,7 +83,6 @@ def main(argv=None):
 
     plt = import_pyplot(show=args.show)
     fig, (ax_plus, ax_minus, ax_ratio, ax_entropy) = plt.subplots(4, 1, sharex=True, figsize=(9.5, 11.0))
-    late = time_window(time)  # last 40% of the run, for the mean ratio in the legend
     for ax, branch, opposite, sign in ((ax_plus, "plus", "minus", "+"), (ax_minus, "minus", "plus", "-")):
         color = COLORS[f"z_{branch}"]
         chi_a = turbulence_strength(
@@ -110,7 +112,7 @@ def main(argv=None):
     ax_entropy.set_title("Entropy")
 
     # The ratio is a multiplicative factor, so it is shown on a log axis with 1 marked.
-    ax_ratio.axhline(1.0, color="0.5", lw=0.8, ls=":")
+    ax_ratio.axhline(1.0, **REFERENCE_LINE)
     if any(np.isfinite(line.get_ydata()).any() for line in ax_ratio.lines[:2]):
         ax_ratio.set_yscale("log")
         # Plain decimals (0.4, 0.6) rather than 4x10^-1 on the log axis.
@@ -121,7 +123,7 @@ def main(argv=None):
     for ax in (ax_plus, ax_minus, ax_entropy):
         ax.set_ylim(bottom=0.0)
         if ax.get_ylim()[1] >= 1.0:
-            ax.axhline(1.0, color="0.5", lw=0.8, ls=":")
+            ax.axhline(1.0, **REFERENCE_LINE)
         ax.legend()
     ax_entropy.set_xlabel("time")
     fig.supylabel(r"$\chi$")

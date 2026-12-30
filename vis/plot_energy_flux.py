@@ -43,7 +43,8 @@ Pi/eps can then exceed 1.
 
 Bands are +- one standard error from block averages (--blocks): the
 window is split into blocks, Pi is computed for each block's mean, and the
-scatter of the blocks gives the error.
+scatter of the blocks gives the error. The curves themselves are plain means
+over the window and do not depend on --blocks.
 
 The plotted curves are also written to energy_flux_summary.csv (in general
 <output stem>_summary.csv, next to the figure).
@@ -57,32 +58,34 @@ import csv
 import sys
 from pathlib import Path
 
-import numpy as np
-
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import budget_rates, budget_rows, describe_window, read_columns, time_window, write_summary_csv
+import numpy as np
+
+from vis._matplotlib import COLORS, LABELS, REFERENCE_LINE, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import (
+    budget_rates, budget_rows, describe_window, read_columns, run_directory, time_window, write_summary_csv,
+)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its energy_flux.csv.")
-    parser.add_argument("--tmin", type=float, help="Start of the window (default: the last 40%% of the run).")
-    parser.add_argument("--tmax", type=float, help="End of the window (default: the end of the run).")
-    parser.add_argument("--blocks", type=int, default=4, help="Blocks for the error bands (default: 4).")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
+    parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of the run).")
+    parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
+    parser.add_argument("--blocks", type=int, default=5, help="Blocks for the error bands (default 5, at least 2).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/energy_flux.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
+    if args.blocks < 2:
+        parser.error("--blocks must be at least 2.")
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
+    run_dir = run_directory(args.run_dir)
     flux_path = run_dir / "energy_flux.csv"
     if not flux_path.is_file():
         raise SystemExit(f"{flux_path} not found; runs made before the energy-flux diagnostic do not have it.")
-    output = args.output or run_dir / "energy_flux.png"
+    output = (args.output or run_dir / "energy_flux.png").expanduser().resolve()
 
     # Read energy_flux.csv into {quantity: array[time, shell]}.
     rows_by_quantity = {}
@@ -102,34 +105,35 @@ def main(argv=None):
     shell_width = kperp[1] - kperp[0]
     upper_edge = kperp + shell_width / 2
 
-    # Average over the window, in blocks, and form the fluxes.
-    window = time_window(times, tmin=args.tmin, tmax=args.tmax)
+    # Average over the window. Blocks are used for the errors only.
+    try:
+        window = time_window(times, tmin=args.tmin, tmax=args.tmax)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     window_rows = np.flatnonzero(window)
     blocks = np.array_split(window_rows, args.blocks)
     if min(len(block) for block in blocks) < 1:
         raise SystemExit(f"The window has only {window_rows.size} outputs; use fewer --blocks.")
 
-    def block_means(quantity):
-        """Window-averaged rate per shell for each block: array[block, shell]."""
-        return np.array([rates[quantity][block].mean(axis=0) for block in blocks])
-
-    def mean_and_error(per_block):
-        """Mean over blocks, and its standard error from the scatter of the blocks."""
-        return per_block.mean(axis=0), per_block.std(axis=0, ddof=1) / np.sqrt(len(per_block))
+    def cumulative(rate):
+        """Window mean of the rate summed over the shells below K, and its standard error from the block means."""
+        block_means = np.array([rate[block].mean(axis=0) for block in blocks])
+        error = np.cumsum(block_means, axis=1).std(axis=0, ddof=1) / np.sqrt(len(blocks))
+        return np.cumsum(rate[window_rows].mean(axis=0)), error
 
     # Pi(K) = - sum_{k < K} T(k): a cumulative sum over shells. The compressive
     # part is total - z+ - z- (sets without compressive fields have none).
-    transfer = {name: block_means(f"nonlinear_{name}") for name in ("total", "z_plus", "z_minus")
+    transfer = {name: rates[f"nonlinear_{name}"] for name in ("total", "z_plus", "z_minus")
                 if f"nonlinear_{name}" in rates}
     if {"total", "z_plus", "z_minus"} <= set(transfer):
         compressive = transfer["total"] - transfer["z_plus"] - transfer["z_minus"]
-        if np.any(np.abs(compressive) > 1e-12 * np.abs(transfer["total"]).max()):
+        if np.any(np.abs(compressive[window]) > 1e-12 * np.abs(transfer["total"][window]).max()):
             transfer["compressive"] = compressive
-    flux = {name: mean_and_error(-np.cumsum(per_block, axis=1)) for name, per_block in transfer.items()}
+    flux = {name: cumulative(-rate) for name, rate in transfer.items()}
 
     # Total-energy budget below K.
-    injected_linear = mean_and_error(np.cumsum(block_means("linear_total"), axis=1))
-    dissipated = mean_and_error(-np.cumsum(block_means("dissipation_total"), axis=1))
+    injected_linear = cumulative(rates["linear_total"])
+    dissipated = cumulative(-rates["dissipation_total"])
 
     # Injection rate eps: linear drives (all shells) + forcing from the scalar budget.
     forcing = 0.0
@@ -178,14 +182,14 @@ def main(argv=None):
                      marker="o", ms=3, label=LABELS[name])
         ax_flux.fill_between(K, (mean - error)[:last] / eps, (mean + error)[:last] / eps,
                              color=COLORS[name], alpha=0.2, lw=0)
-    ax_flux.axhline(1, color="0.5", ls="--", lw=1, label=r"$\Pi = \varepsilon$")
-    ax_flux.axhline(0, color="0.5", lw=0.8)
+    ax_flux.axhline(1.0, **REFERENCE_LINE, label=r"$\Pi = \varepsilon$")
+    ax_flux.axhline(0.0, **ZERO_LINE)
     ax_flux.set(xscale="log", xlabel=r"$K$ (upper edge of the $k_\perp$ shell)", ylabel=r"$\Pi(K)\,/\,\varepsilon$",
                 title=r"Nonlinear energy flux through $k_\perp = K$")
     ax_flux.legend()
 
     for label, (mean, error), color in (
-            (r"injected below $K$ (linear terms)", injected_linear, "tab:green"),
+            (r"injected below $K$ (linear terms)", injected_linear, COLORS["gain"]),
             (r"$\Pi(K)$: crosses $K$", flux["total"], COLORS["total"]),
             (r"dissipated below $K$", dissipated, COLORS["dissipation"])):
         ax_budget.plot(K, mean[:last], color=color, marker="o", ms=3, label=label)
@@ -193,8 +197,8 @@ def main(argv=None):
     ax_budget.plot(K, (flux["total"][0] + dissipated[0])[:last], color="0.4", ls="--",
                    label=r"$\Pi$ + dissipated (= injected if steady)")
     if forcing != 0.0:
-        ax_budget.axhline(eps, color="tab:green", ls=":", label=r"$\varepsilon$ incl. forcing")
-    ax_budget.axhline(0, color="0.5", lw=0.8)
+        ax_budget.axhline(eps, color=COLORS["gain"], ls=":", label=r"$\varepsilon$ incl. forcing")
+    ax_budget.axhline(0.0, **ZERO_LINE)
     ax_budget.set(xscale="log", xlabel=r"$K$", ylabel="rate of change of total energy",
                   title="Total-energy budget below $K$")
     ax_budget.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=2)  # below: the curves fill the panel

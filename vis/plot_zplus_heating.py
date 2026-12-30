@@ -19,7 +19,8 @@ Measured curves are solid and estimates dashed, DCF in the buoyancy colour and
 CCR in the dissipation colour. The shaded band is the averaging window: the
 last --tail-fraction of the run (0.4 by default), or [--tmin, --tmax].
 
-The console summary gives the window means, their ratio (measured/estimate, a
+The console summary gives the window means (D+ weighted by the output
+intervals it is averaged over), their ratio (measured/estimate, a
 fitted prefactor rather than a pass/fail test), each channel's share of the
 measured z+ loss, and W+ z-_rms / l_perp, the CCR rate with the measured z-
 instead of the slaved one.
@@ -41,19 +42,15 @@ import csv
 import sys
 from pathlib import Path
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
-
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
 
-from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import COLORS, WINDOW_BAND, ZERO_LINE, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import (
-    LPERP_LABELS, LPERP_PLAIN_LABELS, add_eta_arg, add_lperp_arg, load_run, time_window,
+    LPERP_LABELS, LPERP_PLAIN_LABELS, add_eta_arg, add_lperp_arg, budget_rows, interval_mean, load_run,
+    read_resolved_config, run_directory, time_window,
 )
 
 # Above this share of D+ in the forced shell or below, D+ is not mostly cascade.
@@ -63,15 +60,6 @@ FORCED_SHELL_WARNING = 0.1
 # ---------------------------------------------------------------------------
 # When the measured CCR is not CCR: z- forced, or D+ in the forced shell
 # ---------------------------------------------------------------------------
-
-def read_resolved_config(run_dir):
-    """The run's resolved_config.toml as a dict, or {} if it was not saved."""
-    path = Path(run_dir) / "resolved_config.toml"
-    if not path.is_file():
-        return {}
-    with path.open("rb") as handle:
-        return tomllib.load(handle)
-
 
 def forced_shell(config):
     """The controlled-shell forcing table, or None if the run is not forced that way."""
@@ -159,61 +147,57 @@ def check_ccr_reading(run_dir, config, t_start, t_end):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
-    parser.add_argument("--tmin", type=float, help="Start of the averaging window; all times are plotted.")
-    parser.add_argument("--tmax", type=float, help="End of the averaging window; default: end of the run.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
+    parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of the run).")
+    parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--tail-fraction", type=float, default=0.4,
-                        help="Without --tmin, average this final fraction of the run; default 0.4.")
+                        help="Without --tmin, average this final fraction of the run (default 0.4).")
     add_lperp_arg(parser)
     add_eta_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/zplus_heating.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
-    output = args.output or run_dir / "zplus_heating.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "zplus_heating.png").expanduser().resolve()
     try:
         run = load_run(run_dir, fields=(), lperp_mode=args.lperp_mode, eta_mode=args.eta_mode)
         window = time_window(run.times, tmin=args.tmin, tmax=args.tmax, tail_fraction=args.tail_fraction)
     except ValueError as error:
-        parser.error(str(error))
+        raise SystemExit(str(error)) from None
     needed = ("w_plus", "k_perp_plus", "w_plus_align") if args.lperp_mode == "mean" else ("w_plus", "w_plus_align")
     missing = [name for name in needed if name not in run.columns]
     if missing:
-        parser.error(f"Scalar diagnostics are missing {missing}, so there are no estimates.")
+        raise SystemExit(f"Scalar diagnostics are missing {missing}, so there are no estimates.")
     t_start, t_end = run.times[window][0], run.times[window][-1]
 
     dcf_formula = (r"z^+_{\rm rms}\ell_\perp/4" if args.eta_mode == "isotropic"
                    else r"\ell_\perp (z^+_x)^2/(2z^+_{\rm rms})")
-    # name: (measured, estimate, colour, measured label, estimate label)
-    channels = {
-        "DCF": (run.q_dcf, run.q_dcf_predicted, COLORS["buoyancy"], r"measured $q_{\rm dcf}$",
-                rf"Eq. (69): $-gF_\rho\,{dcf_formula}$"),
-        "CCR": (run.q_ccr, run.q_ccr_predicted, COLORS["dissipation"], r"measured $D^+$",
-                r"Eq. (75): $|gF_\rho|\,\ell_\perp z^+_x/4$"),
-    }
+    # Window means over the samples where measured and estimate are both finite. q_dcf
+    # is saved at each output time, so it gets a plain mean; D+ is a budget term
+    # averaged over each output interval, so it is weighted by the intervals.
+    dcf_rows = np.flatnonzero(window & np.isfinite(run.q_dcf) & np.isfinite(run.q_dcf_predicted))
+    ccr_finite = np.isfinite(run.q_ccr) & np.isfinite(run.q_ccr_predicted)
+    ccr_rows = np.flatnonzero(window & ccr_finite)
+    ccr_intervals = budget_rows(run.times, tmin=args.tmin, tmax=args.tmax, tail_fraction=args.tail_fraction)
+    ccr_intervals = ccr_intervals[ccr_finite[ccr_intervals]]
+    dcf_measured = float(run.q_dcf[dcf_rows].mean()) if dcf_rows.size else np.nan
+    dcf_estimate = float(run.q_dcf_predicted[dcf_rows].mean()) if dcf_rows.size else np.nan
+    ccr_measured = interval_mean(run.q_ccr, run.times, ccr_intervals) if ccr_intervals.size else np.nan
+    ccr_estimate = float(run.q_ccr_predicted[ccr_rows].mean()) if ccr_rows.size else np.nan
 
-    # Window means over the rows where both curves are finite, their ratio, and
-    # each channel's share of the measured z+ loss DCF + D+.
-    means, ratios = {}, {}
-    for name, (measured, predicted, *_) in channels.items():
-        usable = window & np.isfinite(measured) & np.isfinite(predicted)
-        means[name] = (float(measured[usable].mean()), float(predicted[usable].mean())) if usable.any() \
-            else (np.nan, np.nan)
-        mean_measured, mean_predicted = means[name]
-        ratios[name] = mean_measured / mean_predicted \
-            if np.isfinite(mean_predicted) and mean_predicted != 0.0 else np.nan
-    total_loss = sum(measured for measured, _ in means.values())
-    shares = ({name: measured / total_loss for name, (measured, _) in means.items()}
-              if np.isfinite(total_loss) and total_loss > 0.0 else None)
-    shares_text = None if shares is None else ", ".join(f"{name} {100 * share:.0f}%" for name, share in shares.items())
+    # Measured over estimate, and each channel's share of the measured z+ loss DCF + D+.
+    dcf_ratio = dcf_measured / dcf_estimate if dcf_estimate != 0.0 else np.nan
+    ccr_ratio = ccr_measured / ccr_estimate if ccr_estimate != 0.0 else np.nan
+    total_loss = dcf_measured + ccr_measured
+    shares_text = ""
+    if total_loss > 0.0:
+        shares_text = f"DCF {100 * dcf_measured / total_loss:.0f}%, CCR {100 * ccr_measured / total_loss:.0f}%"
 
     print(f"{run_name(run_dir)}: window t = {t_start:g} to {t_end:g} (l_perp = {LPERP_PLAIN_LABELS[args.lperp_mode]})")
-    for name, (measured, predicted) in means.items():
-        print(f"  {name}  measured {measured:.4g}  estimate {predicted:.4g}  ratio {ratios[name]:.3g}")
-    if shares is not None:
+    print(f"  DCF  measured {dcf_measured:.4g}  estimate {dcf_estimate:.4g}  ratio {dcf_ratio:.3g}")
+    print(f"  CCR  measured {ccr_measured:.4g}  estimate {ccr_estimate:.4g}  ratio {ccr_ratio:.3g}")
+    if shares_text:
         print(f"  share of the measured z+ loss: {shares_text}")
     from_z_minus = run.q_ccr_from_z_minus[window]
     if np.isfinite(from_z_minus).any():
@@ -222,14 +206,19 @@ def main(argv=None):
 
     plt = import_pyplot(show=args.show)
     fig, axes = plt.subplots(1, 2, figsize=(12.0, 4.8))
-    for ax, (name, (measured, predicted, color, measured_label, predicted_label)) in zip(axes, channels.items()):
+    for ax, name, measured, estimate, ratio, color, measured_label, estimate_label in (
+        (axes[0], "DCF", run.q_dcf, run.q_dcf_predicted, dcf_ratio, COLORS["buoyancy"],
+         r"measured $q_{\rm dcf}$", rf"Eq. (69): $-gF_\rho\,{dcf_formula}$"),
+        (axes[1], "CCR", run.q_ccr, run.q_ccr_predicted, ccr_ratio, COLORS["dissipation"],
+         r"measured $D^+$", r"Eq. (75): $|gF_\rho|\,\ell_\perp z^+_x/4$"),
+    ):
         ax.plot(run.times, measured, color=color, label=measured_label)
-        ax.plot(run.times, predicted, color=color, ls="--", label=predicted_label)
-        ax.axvspan(t_start, t_end, color="0.92", zorder=0)
-        ax.axhline(0.0, color="0.5", lw=0.8)
+        ax.plot(run.times, estimate, color=color, ls="--", label=estimate_label)
+        ax.axvspan(t_start, t_end, **WINDOW_BAND)
+        ax.axhline(0.0, **ZERO_LINE)
         title = f"{name} heating of $z^+$"
-        if np.isfinite(ratios[name]):
-            title += f": measured/estimate = {ratios[name]:.3g}"
+        if np.isfinite(ratio):
+            title += f": measured/estimate = {ratio:.3g}"
         ax.set(xlabel="time", ylabel="heating rate", title=title)
         ax.legend()
 
@@ -237,7 +226,7 @@ def main(argv=None):
         f"{run_name(run_dir)}: heating of $z^+$, window t = {t_start:.4g} to {t_end:.4g}"
         f"  (${LPERP_LABELS[args.lperp_mode]}$)"
     )
-    if shares is not None:
+    if shares_text:
         suptitle += f"\nshare of the measured $z^+$ loss: {shares_text}"
     fig.suptitle(suptitle)
     finalize_figure(fig, output_path=output, show=args.show, plt=plt)

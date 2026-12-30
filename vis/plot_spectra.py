@@ -8,16 +8,26 @@ a symlog y axis if any value is negative. The flux spectra `V_*` can have either
 sign, so they get a linear y axis and no guide (vis/plot_flux_spectra.py
 averages them over time).
 
+`--fit-range KMIN KMAX` measures the slope s of E(k_perp) ~ k_perp^s: a
+least-squares line in log-log over the shells KMIN <= k_perp <= KMAX, fitted to
+the spectrum averaged over `--tmin` / `--tmax` (default: the last 40% of the
+run). The average (solid black) and the fit (dashed red) are drawn and s is printed.
+There is no default range on purpose: it should lie above the forced shells and
+below the dissipation range, which differ from run to run. The quoted error is
+only the scatter of the shells about the line; a large one, or a slope that
+moves when the range is shifted, means there is no clean power law there.
+`heating_total` and the fluxes `V_*` are not fitted.
+
 Reads `spectra.csv` (long format: time, step, quantity, kperp, value) and
 writes RUN_DIRECTORY/spectra_plots/<quantity>.png unless `--output-dir` is
 given.
 
     python vis/plot_spectra.py RUN_DIRECTORY
     python vis/plot_spectra.py RUN_DIRECTORY --quantities z_plus z_minus --show
+    python vis/plot_spectra.py RUN_DIRECTORY --quantities z_plus --fit-range 4 12 --tmin 100
 """
 
 import argparse
-import csv
 import sys
 from pathlib import Path
 
@@ -27,31 +37,7 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
-
-
-def read_spectra_csv(path, k_column="kperp"):
-    """A long-format spectra CSV as {quantity: {time: (k, value)}}, k sorted increasing.
-
-    Also reads `spectra_prl.csv` with k_column="kprl".
-    """
-    grouped = {}
-    with Path(path).open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        if reader.fieldnames is None or k_column not in reader.fieldnames:
-            raise SystemExit(f"Spectra file {path} has no '{k_column}' column.")
-        for row in reader:
-            pairs = grouped.setdefault(row["quantity"], {}).setdefault(float(row["time"]), [])
-            pairs.append((float(row[k_column]), float(row["value"])))
-    if not grouped:
-        raise SystemExit(f"Spectra file {path} contains no data rows.")
-
-    spectra = {}
-    for quantity, by_time in grouped.items():
-        spectra[quantity] = {}
-        for time, pairs in by_time.items():
-            data = np.asarray(sorted(pairs), dtype=np.float64)
-            spectra[quantity][time] = (data[:, 0], data[:, 1])
-    return spectra
+from vis.run_quantities import read_spectra_csv, run_directory, time_window
 
 
 def guide_line(k, values, slope):
@@ -64,23 +50,52 @@ def guide_line(k, values, slope):
     return k_plot, y_plot[anchor] * (k_plot / k_plot[anchor]) ** slope
 
 
+def fit_slope(k, values, fit_range=None):
+    """Least-squares fit of log10(values) against log10(k).
+
+    Uses the positive points, within fit_range = (kmin, kmax) if given.
+    Returns (slope, its standard error, k of the fitted points, fitted values),
+    or None with fewer than 3 points.
+    """
+    valid = (k > 0.0) & (values > 0.0)
+    if fit_range is not None:
+        kmin, kmax = sorted(fit_range)
+        valid &= (k >= kmin) & (k <= kmax)
+    if np.count_nonzero(valid) < 3:
+        return None
+
+    log_k, log_e = np.log10(k[valid]), np.log10(values[valid])
+    slope, intercept = np.polyfit(log_k, log_e, 1)
+    residuals = log_e - (slope * log_k + intercept)
+    stderr = float(np.sqrt(np.sum(residuals**2) / (log_k.size - 2) / np.sum((log_k - log_k.mean()) ** 2)))
+    return float(slope), stderr, k[valid], 10.0 ** (slope * log_k + intercept)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its spectra.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--quantities", nargs="+", metavar="QUANTITY",
                         help="Quantities to plot (default: every quantity in the file).")
+    parser.add_argument("--fit-range", nargs=2, type=float, metavar=("KMIN", "KMAX"),
+                        help="Fit a power law over this k_perp range of the time-averaged spectrum (default: no fit).")
+    parser.add_argument("--tmin", type=float,
+                        help="Start of the averaging window of the fit (default: last 40%% of the run).")
+    parser.add_argument("--tmax", type=float, help="End of the averaging window of the fit (default: end of the run).")
     parser.add_argument("--y-span-decades", type=float, default=7.0,
                         help="Show at most this many decades below the maximum (default 7; 0 for no limit).")
     parser.add_argument("--output-dir", type=Path, help="Folder for the figures; default: RUNDIR/spectra_plots.")
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
+    if args.fit_range is None and (args.tmin is not None or args.tmax is not None):
+        parser.error("--tmin / --tmax set the averaging window of the slope fit; give --fit-range as well.")
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
+    run_dir = run_directory(args.run_dir)
     output_dir = (args.output_dir or run_dir / "spectra_plots").expanduser().resolve()
 
-    spectra = read_spectra_csv(run_dir / "spectra.csv")
+    try:
+        spectra = read_spectra_csv(run_dir / "spectra.csv")
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     quantities = args.quantities or sorted(spectra)
     missing = [name for name in quantities if name not in spectra]
     if missing:
@@ -123,6 +138,29 @@ def main(argv=None):
         guide = None if heating or flux else guide_line(*spectra[quantity][max(spectra[quantity])], slope=-5.0 / 3.0)
         if guide is not None:
             ax.loglog(*guide, color="0.55", ls=":", label=r"$k_\perp^{-5/3}$")
+
+        # Slope of the time-averaged spectrum (energy spectra only).
+        if args.fit_range is not None and not (heating or flux):
+            quantity_times = np.array(sorted(spectra[quantity]))
+            try:
+                window = quantity_times[time_window(quantity_times, tmin=args.tmin, tmax=args.tmax)]
+            except ValueError as error:
+                raise SystemExit(f"{quantity}: {error}") from None
+            kperp = spectra[quantity][window[0]][0]
+            mean = np.mean([spectra[quantity][time][1] for time in window], axis=0)
+            fit = fit_slope(kperp, mean, fit_range=args.fit_range)
+            if fit is None:
+                print(f"{quantity}: fewer than 3 positive shells in the fit range, no slope.")
+            else:
+                slope, stderr, k_fit, y_fit = fit
+                keep = (kperp > 0.0) & (mean > 0.0)
+                ax.loglog(kperp[keep], mean[keep], color="black",
+                          label=f"mean over t = {window[0]:.4g} to {window[-1]:.4g}")
+                ax.loglog(k_fit, y_fit, color="tab:red", ls="--", lw=2.4,
+                          label=rf"fit: slope ${slope:.2f} \pm {stderr:.2f}$")
+                print(f"{quantity}: slope s={slope:.4f} +/- {stderr:.4f} (mean over t in "
+                      f"[{window[0]:g}, {window[-1]:g}], {k_fit.size} shells, k_perp in [{k_fit[0]:g}, {k_fit[-1]:g}])")
+        if ax.get_legend_handles_labels()[0]:
             ax.legend()
         if not signed and args.y_span_decades > 0.0 and ymax > 0.0:
             ax.set_ylim(ymax / 10.0 ** args.y_span_decades, ymax)

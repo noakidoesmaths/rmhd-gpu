@@ -28,28 +28,29 @@ if __package__ in {None, ""}:
 
 from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
 from vis._snapshots import sector_columns_from_snapshots
-from vis.run_quantities import read_columns, safe_divide
+from vis.run_quantities import read_columns, run_directory, safe_divide
 
 FIELDS = ("z_plus", "z_minus", "du_par", "db_par", "drho")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--exclude-fields", nargs="+", choices=FIELDS, default=[], metavar="FIELD",
                         help="Leave these fields out of the total in the first panel, e.g. the forced z_plus.")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/kpar0_energy.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
-    output = args.output or run_dir / "kpar0_energy.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "kpar0_energy.png").expanduser().resolve()
 
     # Read the sector energies: from the CSV if it has them, else from the snapshots.
     csv_path = run_dir / "scalar_diagnostics.csv"
-    columns = read_columns(csv_path) if csv_path.is_file() else {}
+    try:
+        columns = read_columns(csv_path) if csv_path.is_file() else {}
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     if "E_kz0_ky0_drho" not in columns:
         if not any((run_dir / "fullfields").glob("fullfield_*.h5")):
             raise SystemExit(f"{run_dir} has no E_kz0_* columns in scalar_diagnostics.csv and no "

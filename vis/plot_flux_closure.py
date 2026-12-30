@@ -36,8 +36,8 @@ most 1e-8 times rms(z+_x)). Mixed waves need the x-component covariance.
 The density panel divides window means (not the mean of the ratio), which makes
 its estimate exactly 1/2 without an isotropy assumption. The grey dotted line in
 the psi panel is the isotropic value 1/4; the vertical dotted line is
-chi_A = 1 (the closure assumes chi_A >~ 1). Measured points are filled, in the
-field's colour; the y axis is symlog when a value is negative, else log.
+chi_A = 1 (the closure assumes chi_A >~ 1). Measured points are filled, blue
+for density and black for V_psi; the y axis is symlog when a value is negative, else log.
 --eta-turb isotropic uses the paper's eta_turb = z+_rms l_perp / 4 instead of the
 measured z+_x: rms(z+_x)^2 becomes z+_rms^2/2 in the V_rho, V_psi and V_rho_A
 panels, and the V_psi estimate is 1/4. The amplitude and lifetime panels do not
@@ -66,43 +66,16 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import COLORS, REFERENCE_LINE, ZERO_LINE, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import (
     DEFAULT_ETA_MODE, DEFAULT_LPERP_MODE, ETA_LABELS, KPERP_LABELS, LPERP_LABELS, add_eta_arg, add_lperp_arg,
-    default_output_dir, describe_window, load_run, resolve_run_dirs, run_window, safe_divide, write_summary_csv,
+    block_error, default_output_dir, describe_window, load_run, resolve_run_dirs, run_labels, run_window,
+    safe_divide, write_summary_csv,
 )
 
 DEFAULT_PANELS = ("V_rho", "V_psi", "V_rho_A", "A_rho", "r_rho_u", "A_rho_over_chi_A", "T_rho")
 PANELS = DEFAULT_PANELS + ("drho",)
 ISOTROPIC_CLOSURE = 0.25  # z+_x^2 / (2 z+^2) with z+_x^2 = z+^2/2
-X_LABELS = {
-    "chi_A": r"$\chi_A = z^+_{\rm rms}\langle k_\perp\rangle/(v_A\langle k_\parallel\rangle)$",
-    "K_rho0": r"$K_{\rho 0}$ (background density gradient)",
-}
-
-
-def block_error(values, n_blocks, denominator=None, *, extra_divisor=None):
-    """Standard error of the window mean from `n_blocks` contiguous block means.
-
-    Saved times are strongly correlated, so the plain standard error is far too
-    small; block means of long blocks are close to independent. With a
-    `denominator`, the error is that of mean(values)/mean(denominator), taken
-    from the block-by-block ratios. Divide by each block's own mean of
-    extra_divisor when supplied, so variations in chi_A are included.
-    """
-    values = np.asarray(values, dtype=float)
-    if n_blocks < 2 or values.size < 2 * n_blocks:
-        return np.nan
-    num = np.array([block.mean() for block in np.array_split(values, n_blocks)])
-    if denominator is not None:
-        den = np.array([block.mean() for block in np.array_split(np.asarray(denominator, dtype=float), n_blocks)])
-        if np.any(den == 0.0):
-            return np.nan
-        num = num / den
-    if extra_divisor is not None:
-        means = np.array([b.mean() for b in np.array_split(extra_divisor, n_blocks)])
-        num = safe_divide(num, means)
-    return float(num.std(ddof=1) / np.sqrt(n_blocks))
 
 
 def flux_ratio(flux, drive, run):
@@ -222,17 +195,17 @@ def read_run(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4, n_blocks=5, lp
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("paths", nargs="+", help="Run directories; quoted wildcards are supported.")
+    parser.add_argument("paths", nargs="+", help="Run directories, or any file inside one; quoted wildcards are fine.")
     parser.add_argument("--panels", nargs="+", choices=PANELS, default=DEFAULT_PANELS,
                         help="Panels in display order. Default: " + " ".join(DEFAULT_PANELS))
-    parser.add_argument("--x", dest="x_key", choices=list(X_LABELS), default="chi_A",
+    parser.add_argument("--x", dest="x_key", choices=("chi_A", "K_rho0"), default="chi_A",
                         help="Horizontal axis: chi_A (default) or K_rho0 for a gradient scan.")
-    parser.add_argument("--tmin", type=float, help="Start of the averaging window.")
-    parser.add_argument("--tmax", type=float, help="End of the averaging window; default: end of the run.")
+    parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of each run).")
+    parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--tail-fraction", type=float, default=0.4,
-                        help="Without --tmin, average this final fraction of each run; default 0.4.")
+                        help="Without --tmin, average this final fraction of each run (default 0.4).")
     parser.add_argument("--blocks", type=int, default=5,
-                        help="Blocks for the error bars on the window means; default 5 (0 to skip).")
+                        help="Blocks for the error bars on the window means; default 5 (0 for none).")
     parser.add_argument("--no-labels", action="store_true", help="Do not label points with their run.")
     add_lperp_arg(parser)
     add_eta_arg(parser)
@@ -247,7 +220,7 @@ def main(argv=None):
         points = [read_run(run_dir, tmin=args.tmin, tmax=args.tmax, tail_fraction=args.tail_fraction,
                            n_blocks=args.blocks, lperp_mode=args.lperp_mode, eta_mode=args.eta_mode) for run_dir in run_dirs]
     except (OSError, ValueError) as error:
-        parser.error(str(error))
+        raise SystemExit(str(error)) from None
     output = (args.output or default_output_dir(run_dirs) / "flux_closure.png").expanduser().resolve()
 
     # Console table, and a warning when the runs are averaged over very different windows.
@@ -266,13 +239,7 @@ def main(argv=None):
               "(a run still in its transient) is not comparable. Consider a common --tmin/--tmax.")
     write_summary_csv(points, output.with_suffix(".csv"))
 
-    # Point labels: just the part of parent/run that differs between the runs.
-    if len({run_dir.parent for run_dir in run_dirs}) == 1:
-        point_labels = [run_dir.name for run_dir in run_dirs]
-    elif len({run_dir.name for run_dir in run_dirs}) == 1:
-        point_labels = [run_dir.parent.name for run_dir in run_dirs]
-    else:
-        point_labels = [pt["run"] for pt in points]
+    point_labels = run_labels(run_dirs)
     x = np.array([pt[args.x_key] for pt in points])
 
     plt = import_pyplot(show=args.show)
@@ -281,43 +248,50 @@ def main(argv=None):
     panels = list(dict.fromkeys(args.panels))  # drop repeats, keep the order given
     cols = 2 if len(panels) == 4 else min(3, len(panels))
     rows = (len(panels) + cols - 1) // cols
-    fig, axes = plt.subplots(rows, cols, figsize=(6.0 * cols, 4.8 * rows), squeeze=False,
-                             layout="constrained")
+    fig, axes = plt.subplots(rows, cols, figsize=(6.0 * cols, 4.8 * rows), squeeze=False)
     for unused in axes.flat[len(panels):]:
         fig.delaxes(unused)
+    if args.x_key == "chi_A":
+        xlabel = rf"$\chi_A = z^+_{{\rm rms}}\,{KPERP_LABELS[args.lperp_mode]}/(v_A\langle k_\parallel\rangle)$"
+    else:
+        xlabel = r"$K_{\rho 0}$ (background density gradient)"
     for ax, panel in zip(axes.flat, panels):
+        # The column of the summary CSV each panel shows, its title and its y label.
         if panel == "V_rho":
-            key, color, title = "V_rho_normalized", COLORS["drho"], r"Density flux $V_{\rho,x}$"
+            key, title = "V_rho_normalized", r"Density flux $V_{\rho,x}$"
             normalization = r"z^+_{\rm rms}/2" if isotropic else r"(z^+_{x,\rm rms})^2/z^+_{\rm rms}"
             ylabel = rf"$\langle V_{{\rho,x}}\rangle_t\,/\,\langle\ell_\perp F_\rho {normalization}\rangle_t$"
         elif panel == "V_psi":
-            key, color, title = "V_psi_over_F_z_l", COLORS["db_par"], r"Magnetic flux $V_{\psi,x}$"
+            key, title = "V_psi_over_F_z_l", r"Magnetic flux $V_{\psi,x}$"
             ylabel = r"$V_{\psi,x}\,/\,[(F_u + v_S^2 F_B/v_A^2)\, z^+_{\rm rms}\,\ell_\perp]$"
         elif panel == "V_rho_A":
-            key, color, title = panel, "tab:purple", "Density flux with Alfvén time"
+            key, title = panel, "Density flux with Alfvén time"
             ylabel = (rf"$\langle V_{{\rho,x}}\rangle_t / \langle F_\rho {z_x_squared}"
                       r"/(v_A\langle k_\parallel\rangle)\rangle_t$")
         elif panel == "A_rho":
-            key, color, title = panel, "tab:green", "Normalized density amplitude"
-            ylabel = r"$\langle \mathrm{rms}(\delta\rho/\rho_0)\rangle_t / \langle |F_\rho|\ell_\perp z^+_{x,\rm rms}/z^+_{\rm rms}\rangle_t$"
+            key, title = panel, "Normalized density amplitude"
+            ylabel = (r"$\langle \mathrm{rms}(\delta\rho/\rho_0)\rangle_t / "
+                      r"\langle |F_\rho|\ell_\perp z^+_{x,\rm rms}/z^+_{\rm rms}\rangle_t$")
         elif panel == "A_rho_over_chi_A":
-            key, color, title = panel, "teal", r"Density amplitude divided by $\chi_A$"
+            key, title = panel, r"Density amplitude divided by $\chi_A$"
             ylabel = r"$A_\rho / \langle\chi_A\rangle_t$"
         elif panel == "T_rho":
-            key, color, title = panel, "tab:brown", "Density lifetime in eddy times"
+            key, title = panel, "Density lifetime in eddy times"
             ylabel = (r"$[\langle \mathrm{rms}(\delta\rho/\rho_0)^2\rangle_t / (2F_\rho\langle V_{\rho,x}\rangle_t)]"
                       r"\,/\,\langle\ell_\perp/z^+_{\rm rms}\rangle_t$")
         elif panel == "r_rho_u":
-            key, color, title = panel, "tab:red", "Density–velocity correlation"
+            key, title = panel, "Density–velocity correlation"
             ylabel = r"$\langle V_{\rho,x}/[\mathrm{rms}(\delta\rho/\rho_0)\,u_{x,\rm rms}]\rangle_t$"
         else:
-            key, color, title = "drho_rms", COLORS["drho"], "Density fluctuation"
+            key, title = "drho_rms", "Density fluctuation"
             ylabel = r"rms$(\delta\rho/\rho_0)$"
         values = np.array([pt[key] for pt in points])
         errors = np.array([pt[key + "_err"] for pt in points])
         shown = list(values)
 
-        # Measured: filled circles in the field's colour. Estimate: dashed line or hollow squares, same colour.
+        # Measured: filled circles, blue for the density panels and black for V_psi, as in
+        # vis/plot_flux_time.py. Estimate: dashed line or hollow squares, same colour.
+        color = COLORS["total"] if panel == "V_psi" else COLORS["drho"]
         ax.errorbar(x, values, yerr=errors if np.isfinite(errors).any() else None, ls="none", marker="o",
                     color=color, capsize=3, label="measured")
         if panel == "V_rho":
@@ -330,9 +304,9 @@ def main(argv=None):
             ax.plot(x, estimate, ls="none", marker="s", ms=8, mfc="none", mec=color,
                     label="estimate: 1/4" if isotropic else r"estimate $(z^+_x)^2/(2 (z^+_{\rm rms})^2)$")
             if not isotropic:
-                ax.axhline(ISOTROPIC_CLOSURE, color="0.5", ls=":", label="isotropic: 1/4")
+                ax.axhline(ISOTROPIC_CLOSURE, **REFERENCE_LINE, label="isotropic: 1/4")
         if args.x_key == "chi_A":
-            ax.axvline(1.0, color="0.5", ls=":", lw=1.0)  # the closure assumes chi_A >~ 1
+            ax.axvline(1.0, **REFERENCE_LINE)  # the closure assumes chi_A >~ 1
         if not args.no_labels:
             for x_value, y_value, label in zip(x, values, point_labels):
                 if np.isfinite(y_value):
@@ -346,18 +320,14 @@ def main(argv=None):
         if not finite.size:
             ax.text(0.5, 0.6, "No valid data", transform=ax.transAxes, ha="center")
         if panel == "r_rho_u":
-            ax.axhline(0, color="0.3", lw=0.8)
+            ax.axhline(0.0, **ZERO_LINE)
             ax.set_ylim(-1.05, 1.05)
         elif np.any(finite <= 0.0):
             nonzero = np.abs(finite[finite != 0.0])
             ax.set_yscale("symlog", linthresh=10 ** np.floor(np.log10(nonzero.min())) if nonzero.size else 1e-3)
-            ax.axhline(0.0, color="0.3", lw=0.8)
+            ax.axhline(0.0, **ZERO_LINE)
         elif finite.size:
             ax.set_yscale("log")
-        xlabel = (
-            rf"$\chi_A = z^+_{{\rm rms}}\,{KPERP_LABELS[args.lperp_mode]}/(v_A\langle k_\parallel\rangle)$"
-            if args.x_key == "chi_A" else X_LABELS[args.x_key]
-        )
         ax.grid(which="both")
         ax.set(xlabel=xlabel, ylabel=ylabel, title=title)
         ax.legend()

@@ -49,16 +49,10 @@ from pathlib import Path
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
-
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
-from vis.plot_spectra import read_spectra_csv
-from vis.run_quantities import read_columns, time_window
+from vis._matplotlib import COLORS, LABELS, WINDOW_BAND, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import read_columns, read_resolved_config, read_spectra_csv, run_directory, time_window
 
 ELSASSER = ("z_plus", "z_minus")  # repeat u_perp + b_perp, so left out of the total
 FIELD_BLOCKS = ("psi", "omega", "du_par", "db_par", "drho")  # per-field [dissipation.*] blocks
@@ -66,27 +60,30 @@ FIELD_BLOCKS = ("psi", "omega", "du_par", "db_par", "drho")  # per-field [dissip
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or a CSV inside it.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--nu-par", type=float,
                         help="Also draw the k_par dissipation this nu_par would give on the same spectra (estimate).")
     parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of the run).")
-    parser.add_argument("--tmax", type=float, help="End of the averaging window (default: the last saved time).")
+    parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/dissipation_split.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # a CSV was given
-        run_dir = run_dir.parent
-    output = args.output or run_dir / "dissipation_split.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "dissipation_split.png").expanduser().resolve()
+
+    try:
+        columns = read_columns(run_dir / "scalar_diagnostics.csv")
+        perp = read_spectra_csv(run_dir / "spectra.csv")
+        prl = read_spectra_csv(run_dir / "spectra_prl.csv", k_column="kprl")
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
 
     # The dissipation operator, from the resolved configuration.
-    config_path = run_dir / "resolved_config.toml"
-    if not config_path.is_file():
-        raise SystemExit(f"Missing {config_path}; the dissipation coefficients are read from it.")
-    with config_path.open("rb") as handle:
-        dissipation = tomllib.load(handle)["dissipation"]
-    columns = read_columns(run_dir / "scalar_diagnostics.csv")
+    config = read_resolved_config(run_dir)
+    if not config:
+        raise SystemExit(f"Missing {run_dir / 'resolved_config.toml'}; the dissipation coefficients are read from it.")
+    dissipation = config["dissipation"]
     if dissipation.get("mode") == "auto":
         # One operator for every field; nu_perp changes in time and is saved in the CSV.
         nu_par, n_par, n_perp = float(dissipation["nu_par"]), int(dissipation["n_par"]), int(dissipation["n_perp"])
@@ -101,8 +98,6 @@ def main(argv=None):
         nu_perp_csv = np.full(columns["time"].size, float(nu_perp))
 
     # Total energy spectra, one row per saved time.
-    perp = read_spectra_csv(run_dir / "spectra.csv")
-    prl = read_spectra_csv(run_dir / "spectra_prl.csv", k_column="kprl")
     fields = sorted(name for name in prl if name not in ELSASSER)
     times = np.array(sorted(set.intersection(*(set(perp[name]) for name in fields),
                                              *(set(prl[name]) for name in fields))))
@@ -131,15 +126,18 @@ def main(argv=None):
                                 where=eps > 0.0)  # NaN at t = 0, where nothing is dissipated yet
 
     # Window averages of the rates and the dissipation spectra.
-    window = time_window(times, tmin=args.tmin, tmax=args.tmax)
-    t0, t1 = times[window][0], times[window][-1]
+    try:
+        window = time_window(times, tmin=args.tmin, tmax=args.tmax)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    t_start, t_end = times[window][0], times[window][-1]
     spectrum_perp = np.mean(2.0 * nu_perp[window, None] * kperp ** (2 * n_perp) * e_perp[window], axis=0)
     spectrum_par = np.mean(damping_par * e_prl[window], axis=0)
     binned_ratio = spectrum_perp.sum() / np.mean(eps_perp[window]) if np.mean(eps_perp[window]) > 0 else np.nan
 
     kz_max = float(np.max(kprl[e_prl.max(axis=0) > 1e-14 * e_prl.max()]))
     kperp_max = float(np.max(kperp[e_perp.max(axis=0) > 1e-14 * e_perp.max()]))
-    print(f"Window t = {t0:.4g}..{t1:.4g}: eps = {np.mean(eps[window]):.4g}, "
+    print(f"Window t = {t_start:.4g}..{t_end:.4g}: eps = {np.mean(eps[window]):.4g}, "
           f"eps_perp = {np.mean(eps_perp[window]):.4g}, eps_par = {np.mean(eps_par[window]):.4g} "
           f"({100 * np.mean(eps_par[window]) / np.mean(eps[window]):.3g}% of eps).")
     print(f"Damping rates at the largest occupied k: nu_par k_par^{2 * n_par} = {nu_par * kz_max ** (2 * n_par):.3g} "
@@ -173,7 +171,7 @@ def main(argv=None):
         ax_share.plot(times, share_trial, "--", color=COLORS["dissipation_par"],
                       label=rf"estimate, $\nu_\parallel$ = {args.nu_par:.3g}: mean "
                             rf"{100 * np.nanmean(share_trial[window]):.3g}%")
-    ax_share.axvspan(t0, t1, color="0.9", zorder=0, label="averaging window")
+    ax_share.axvspan(t_start, t_end, **WINDOW_BAND, label="averaging window")
     shares = np.concatenate([share_par] + ([share_trial] if args.nu_par is not None else []))
     if np.any(shares > 0.0):  # the share is usually orders of magnitude below 1
         ax_share.set_yscale("log")
@@ -194,7 +192,7 @@ def main(argv=None):
         ax_spectrum.loglog(kprl[shown], trial[shown], "--", color=COLORS["dissipation_par"],
                            label=rf"estimate, $\nu_\parallel$ = {args.nu_par:.3g}")
     ax_spectrum.set(xlabel=r"$k_\perp$ or $k_\parallel$", ylabel="dissipation per shell",
-                    title=f"dissipation spectra, t = {t0:.3g}..{t1:.3g}")
+                    title=f"dissipation spectra, t = {t_start:.3g}..{t_end:.3g}")
     ax_spectrum.legend()
 
     fig.suptitle(f"{run_name(run_dir)}: $k_\\perp$ against $k_\\parallel$ dissipation")

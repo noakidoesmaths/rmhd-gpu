@@ -53,3 +53,13 @@ def test_steady_and_drifting_quantities(tmp_path):
     assert results["total_energy"]["steady"] == "True"
     assert results["w_plus"]["steady"] == "False"
     assert float(results["w_plus"]["relative_drift"]) > 0
+
+
+def test_run_without_dissipation_has_no_net_change_percentage(tmp_path):
+    time = 0.1 * np.arange(201)
+    with (tmp_path / "scalar_diagnostics.csv").open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["time", "total_energy", "total_energy_rhs_dissipation", "total_energy_rhs_total"])
+        for t, energy in zip(time, 5.0 + 0.2 * red_noise(time.size, 0.9, seed=2)):
+            writer.writerow([t, energy, 0.0, 0.0])
+    assert main([str(tmp_path)]).is_file()

@@ -77,13 +77,14 @@ def test_estimates_window_means_and_loss_shares(tmp_path, columns, capsys):
     np.testing.assert_allclose(run.q_ccr_predicted, DCF_ISOTROPIC * ISO)
     np.testing.assert_allclose(run.q_ccr, [1, 2, 3])  # -w_plus_rhs_dissipation
 
-    # The printed window means over every row: DCF (26/3, 11.5/3), CCR (2, 11.5/3 * ISO),
-    # so DCF is 26/3 of the 32/3 measured loss.
+    # The printed window means over every row: DCF (26/3, 11.5/3), CCR estimate 11.5/3 * ISO.
+    # D+ is averaged over each output interval, so row 0 (no interval) is left out: (2 + 3)/2.
+    # DCF is then 26/3 of the 26/3 + 5/2 measured loss.
     heating.main([str(run.run_dir), "--tail-fraction", "1"])
     printed = capsys.readouterr().out
     assert "DCF  measured 8.667  estimate 3.833  ratio 2.26" in printed
-    assert f"CCR  measured 2  estimate {11.5 / 3 * ISO:.4g}" in printed
-    assert "share of the measured z+ loss: DCF 81%, CCR 19%" in printed
+    assert f"CCR  measured 2.5  estimate {11.5 / 3 * ISO:.4g}" in printed
+    assert "share of the measured z+ loss: DCF 78%, CCR 22%" in printed
     # Only the window rows enter the means.
     heating.main([str(run.run_dir), "--tmin", "1"])
     assert "DCF  measured 13  estimate 4.25" in capsys.readouterr().out
@@ -168,7 +169,7 @@ def test_panels_draw_measured_and_estimate_and_the_title_gives_the_loss_shares(t
     np.testing.assert_allclose(figure["curves"][1][1], DCF_ISOTROPIC * ISO)
     assert figure["styles"] == [["-", "--"], ["-", "--"]]  # measured solid, estimate dashed
     assert figure["title"].startswith("Krho0_2.0/run: heating of $z^+$, window t = 0 to 2")
-    assert "DCF 81%, CCR 19%" in figure["title"]  # 26/3 and 2 of the 32/3 total.
+    assert "DCF 78%, CCR 22%" in figure["title"]  # 26/3 and 5/2 of the measured loss.
 
 
 def test_cli_reads_old_column_names_from_a_run_directory_and_writes_a_png(tmp_path, columns, capsys):
@@ -210,3 +211,10 @@ def test_isotropic_eta_turb_option(tmp_path, columns):
     assert heating.main([str(run_dir), "--eta-turb", "isotropic", "--tail-fraction", "1",
                          "--output", str(output)]) == output
     assert output.is_file()
+
+
+def test_ccr_window_mean_is_weighted_by_the_output_intervals(tmp_path, columns, capsys):
+    # D+ = 2 over an interval of 1 and 3 over an interval of 3: (2 + 9)/4, not the plain 2.5.
+    columns["time"] = np.array([0.0, 1.0, 4.0])
+    heating.main([str(write_run(tmp_path, columns)), "--tail-fraction", "1"])
+    assert "CCR  measured 2.75" in capsys.readouterr().out

@@ -35,7 +35,7 @@ if __package__ in {None, ""}:
 
 from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
 from vis._snapshots import sector_columns_from_snapshots
-from vis.run_quantities import read_columns, safe_divide
+from vis.run_quantities import read_columns, run_directory, safe_divide
 
 FIELDS = ("z_plus", "z_minus", "du_par", "db_par", "drho")
 COMPRESSIVE_FIELDS = ("du_par", "db_par", "drho")  # the only fields with energy at k_perp = 0
@@ -44,7 +44,7 @@ SYMBOLS = {"kx": r"k_x", "ky": r"k_y", "kperp": r"k_\perp"}
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--axis", choices=SYMBOLS, required=True, help="Split at kx = 0, ky = 0 or k_perp = 0.")
     parser.add_argument("--exclude-fields", nargs="+", choices=FIELDS, default=[], metavar="FIELD",
                         help="Leave these fields out of the total in the left panel, e.g. the forced z_plus.")
@@ -54,15 +54,16 @@ def main(argv=None):
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
+    run_dir = run_directory(args.run_dir)
     axis, k = args.axis, SYMBOLS[args.axis]
-    output = args.output or run_dir / f"{axis}0_energy.png"
+    output = (args.output or run_dir / f"{axis}0_energy.png").expanduser().resolve()
 
     # Read the k = 0 and k != 0 energies: from the CSV if it has them, else from the snapshots.
     csv_path = run_dir / "scalar_diagnostics.csv"
-    columns = read_columns(csv_path) if csv_path.is_file() else {}
+    try:
+        columns = read_columns(csv_path) if csv_path.is_file() else {}
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     if f"E_{axis}0_drho" not in columns:
         if not any((run_dir / "fullfields").glob("fullfield_*.h5")):
             raise SystemExit(f"{run_dir} has no E_{axis}0_* columns in scalar_diagnostics.csv and no "

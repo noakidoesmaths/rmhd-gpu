@@ -34,42 +34,41 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
-from vis.plot_spectra import read_spectra_csv
-from vis.run_quantities import KPERP_LABELS, load_run, resolve_lperp, run_window
+from vis._matplotlib import COLORS, LABELS, REFERENCE_LINE, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import (
+    KPERP_LABELS, load_run, read_spectra_csv, resolve_lperp, run_directory, run_window,
+)
 
 FLUXES = ("V_rho_x", "V_psi_x_db_par", "V_psi_x_du_par")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory with spectra.csv and scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of the run).")
     parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/flux_spectra.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # a CSV was given
-        run_dir = run_dir.parent
-    output = args.output or run_dir / "flux_spectra.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "flux_spectra.png").expanduser().resolve()
     if not (run_dir / "spectra.csv").is_file():
-        parser.error(f"{run_dir / 'spectra.csv'} not found; it is written every t_out_spec when that is > 0.")
+        raise SystemExit(f"{run_dir / 'spectra.csv'} not found; it is written every t_out_spec when that is > 0.")
     try:
         run = load_run(run_dir, ["drho"])
         window = run_window(run, tmin=args.tmin, tmax=args.tmax)
+        spectra = read_spectra_csv(run_dir / "spectra.csv")
     except ValueError as error:
-        parser.error(str(error))
-    spectra = read_spectra_csv(run_dir / "spectra.csv")
+        raise SystemExit(str(error)) from None
     if any(name not in spectra for name in FLUXES):
-        parser.error(f"{run_dir / 'spectra.csv'} has no flux spectra; the run is from before they were saved.")
+        raise SystemExit(f"{run_dir / 'spectra.csv'} has no flux spectra; the run is from before they were saved.")
 
     # The saved spectra inside the same window as the scalar averages.
-    start, end = run.times[window][0], run.times[window][-1]
-    times = [time for time in sorted(spectra["V_rho_x"]) if start <= time <= end]
+    t_start, t_end = run.times[window][0], run.times[window][-1]
+    times = [time for time in sorted(spectra["V_rho_x"]) if t_start <= time <= t_end]
     if not times:
-        parser.error(f"no spectra saved in the window [{start:g}, {end:g}].")
+        raise SystemExit(f"No spectra saved in the window [{t_start:g}, {t_end:g}].")
     kperp = spectra["V_rho_x"][times[0]][0]
     flux = {name: np.mean([spectra[name][time][1] for time in times], axis=0) for name in FLUXES}
     flux["V_psi_x"] = flux["V_psi_x_db_par"] + flux["V_psi_x_du_par"]
@@ -85,7 +84,7 @@ def main(argv=None):
     ax_rho.set(ylabel="flux per shell", title=f"{LABELS['V_rho_x']} = {v_rho:.3g}")
     if v_rho != 0.0:
         ax_rho_sum.plot(upper_edge, np.cumsum(flux["V_rho_x"]) / v_rho, "o-", ms=3, color=COLORS["drho"])
-        ax_rho_sum.axhline(1.0, color="black", lw=0.6, ls=":")
+        ax_rho_sum.axhline(1.0, **REFERENCE_LINE)
     else:
         ax_rho_sum.text(0.5, 0.5, "no density flux", transform=ax_rho_sum.transAxes, ha="center")
     ax_rho_sum.set(xlabel=r"$k_\perp$", ylabel=r"share of $V_{\rho,x}$ from eddies below $k_\perp$")
@@ -101,7 +100,7 @@ def main(argv=None):
     ax_psi_sum.set(xlabel=r"$k_\perp$", ylabel=r"flux from eddies below $k_\perp$")
 
     for ax in axes.flat:
-        ax.axhline(0.0, color="black", lw=0.6)
+        ax.axhline(0.0, **ZERO_LINE)
         for mode, style in (("mean", "--"), ("integral", ":")):
             k_outer = resolve_lperp(run.columns, run_dir, mode=mode)[1][window].mean()
             if np.isfinite(k_outer):

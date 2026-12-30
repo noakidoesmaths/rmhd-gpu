@@ -36,35 +36,15 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
-from vis.plot_spectra import guide_line, read_spectra_csv
+from vis.plot_spectra import fit_slope, guide_line
+from vis.run_quantities import read_spectra_csv, run_directory
 
 OCCUPIED_FRACTION = 1.0e-12  # a shell "carries energy" above this fraction of the largest shell
 
 
-def fit_slope(k, values, fit_range=None):
-    """Least-squares fit of log10(values) against log10(k).
-
-    Uses the positive points, within fit_range = (kmin, kmax) if given.
-    Returns (slope, its standard error, k of the fitted points, fitted values),
-    or None with fewer than 3 points.
-    """
-    valid = (k > 0.0) & (values > 0.0)
-    if fit_range is not None:
-        kmin, kmax = sorted(fit_range)
-        valid &= (k >= kmin) & (k <= kmax)
-    if np.count_nonzero(valid) < 3:
-        return None
-
-    log_k, log_e = np.log10(k[valid]), np.log10(values[valid])
-    slope, intercept = np.polyfit(log_k, log_e, 1)
-    residuals = log_e - (slope * log_k + intercept)
-    stderr = float(np.sqrt(np.sum(residuals**2) / (log_k.size - 2) / np.sum((log_k - log_k.mean()) ** 2)))
-    return float(slope), stderr, k[valid], 10.0 ** (slope * log_k + intercept)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its spectra_prl.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--quantities", nargs="+", metavar="QUANTITY",
                         help="Quantities to plot (default: every quantity in the file).")
     parser.add_argument("--linear", action="store_true", help="Linear x axis (keeps the k_par = 0 shell).")
@@ -80,12 +60,13 @@ def main(argv=None):
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
+    run_dir = run_directory(args.run_dir)
     output_dir = (args.output_dir or run_dir / "spectra_prl_plots").expanduser().resolve()
 
-    spectra = read_spectra_csv(run_dir / "spectra_prl.csv", k_column="kprl")
+    try:
+        spectra = read_spectra_csv(run_dir / "spectra_prl.csv", k_column="kprl")
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     quantities = args.quantities or sorted(spectra)
     missing = [name for name in quantities if name not in spectra]
     if missing:
@@ -123,7 +104,9 @@ def main(argv=None):
             ax.plot(kprl[shown], values[shown], color=cmap(time_norm(time)))
 
         # Slope fit to one snapshot.
-        fit_time = quantity_times[0] if args.fit_time is None else min(quantity_times, key=lambda t: abs(t - args.fit_time))
+        fit_time = quantity_times[0]
+        if args.fit_time is not None:
+            fit_time = min(quantity_times, key=lambda time: abs(time - args.fit_time))
         fit_curve = spectra[quantity][fit_time]
         fit = fit_slope(*fit_curve, fit_range=args.fit_range)
         if fit is not None:

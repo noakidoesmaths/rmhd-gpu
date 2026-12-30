@@ -34,7 +34,7 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import AMPLITUDE_LABELS, FIELDS, LPERP_LABELS, add_lperp_arg, load_run
+from vis.run_quantities import AMPLITUDE_LABELS, FIELDS, LPERP_LABELS, add_lperp_arg, load_run, run_directory
 
 
 def finite_mean(values, fmt):
@@ -45,7 +45,7 @@ def finite_mean(values, fmt):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory with input_copy.input and scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--fields", nargs="+", choices=FIELDS, default=list(FIELDS),
                         help="Compressive panels to show; the z-/z+, z+- and u_perp/b_perp panels are always added.")
     add_lperp_arg(parser)
@@ -53,13 +53,13 @@ def main(argv=None):
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    output = args.output or run_dir / "slaved_projection.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "slaved_projection.png").expanduser().resolve()
     try:
         run = load_run(run_dir, args.fields, lperp_mode=args.lperp_mode)
     except ValueError as error:
-        parser.error(str(error))
-    t, v_a = run.times, run.p.vA
+        raise SystemExit(str(error)) from None
+    time, v_a = run.times, run.p.vA
 
     plt = import_pyplot(show=args.show)
     n_panels = len(args.fields) + 3
@@ -73,28 +73,28 @@ def main(argv=None):
     # One panel per compressive field: measured rms against Eq. (47).
     for ax, name in zip(axes, args.fields):
         color = COLORS[name]
-        ax.plot(t, run.measured[name], color=color, label="measured")
+        ax.plot(time, run.measured[name], color=color, label="measured")
         if run.drives[name] == 0.0:
             ax.axhline(0.0, color=color, ls="--", label="estimate: zero drive")
         else:
-            ax.plot(t, run.predicted[name], color=color, ls="--", label="estimate (Eq. 47)")
+            ax.plot(time, run.predicted[name], color=color, ls="--", label="estimate (Eq. 47)")
         ax.set(ylabel=rf"rms$({AMPLITUDE_LABELS[name]})$", title=LABELS[name])
 
     # z-/z+ against Eq. (73).
-    ax_ratio.plot(t, run.z_ratio, color=COLORS["z_minus"], label="measured")
-    ax_ratio.plot(t, run.z_ratio_predicted, color=COLORS["z_minus"], ls="--",
+    ax_ratio.plot(time, run.z_ratio, color=COLORS["z_minus"], label="measured")
+    ax_ratio.plot(time, run.z_ratio_predicted, color=COLORS["z_minus"], ls="--",
                   label=r"estimate (Eq. 73): $\ell_\perp |g|\,{\rm rms}(\delta\rho/\rho_0)/(z^+_{\rm rms})^2$")
     ax_ratio.set(ylabel=r"$z^-_{\rm rms}/z^+_{\rm rms}$", title="Reflected over launched wave")
 
     # The two Elsasser amplitudes.
-    ax_elsasser.plot(t, run.z_plus / v_a, color=COLORS["z_plus"], label=r"$z^+_{\rm rms}/v_A$")
-    ax_elsasser.plot(t, run.z_minus / v_a, color=COLORS["z_minus"], label=r"$z^-_{\rm rms}/v_A$")
+    ax_elsasser.plot(time, run.z_plus / v_a, color=COLORS["z_plus"], label=r"$z^+_{\rm rms}/v_A$")
+    ax_elsasser.plot(time, run.z_minus / v_a, color=COLORS["z_minus"], label=r"$z^-_{\rm rms}/v_A$")
     ax_elsasser.set(ylabel=r"$z^\pm_{\rm rms}/v_A$", title="Elsasser amplitudes")
 
     # u_perp and b_perp; b_perp is in Alfven units, so b_perp_rms/vA is delta B_perp/B_0.
     # In a nearly pure z+ run u_perp = -b_perp, so the thick light u_perp shows under the thin b_perp.
-    ax_perp.plot(t, run.u_perp / v_a, color="0.6", lw=2.5, label=r"$\delta u_{\perp,\rm rms}/v_A$")
-    ax_perp.plot(t, run.b_perp / v_a, color="black", lw=1.2, label=r"$\delta B_{\perp,\rm rms}/B_0$")
+    ax_perp.plot(time, run.u_perp / v_a, color="0.6", lw=2.5, label=r"$\delta u_{\perp,\rm rms}/v_A$")
+    ax_perp.plot(time, run.b_perp / v_a, color="black", lw=1.2, label=r"$\delta B_{\perp,\rm rms}/B_0$")
     ax_perp.set(ylabel="rms amplitude", title="Perpendicular velocity and field")
 
     for ax in axes[:n_panels]:

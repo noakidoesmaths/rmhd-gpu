@@ -33,12 +33,13 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import read_columns
+from vis._matplotlib import COLORS, LABELS, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import read_columns, run_directory
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--quantity", default="total_energy",
                         help="Quantity whose budget is drawn (default: total_energy).")
     parser.add_argument("--split-acr", action="store_true",
@@ -47,13 +48,14 @@ def main(argv=None):
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
+    run_dir = run_directory(args.run_dir)
     output = (args.output or run_dir / f"{args.quantity}_budget.png").expanduser().resolve()
 
     csv_path = run_dir / "scalar_diagnostics.csv"
-    columns = read_columns(csv_path)
+    try:
+        columns = read_columns(csv_path)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     time = columns["time"]
     quantity = args.quantity
     prefix = f"{quantity}_rhs_"
@@ -92,7 +94,7 @@ def main(argv=None):
     for term, series in drawn.items():
         ax_terms.plot(time, series, color=COLORS.get(term), label=LABELS.get(term, term))
     ax_terms.plot(time, residual, color="black", lw=2.5, label="residual (measured - sum of terms)")
-    ax_terms.axhline(0.0, color="0.4", lw=1.0, alpha=0.6)
+    ax_terms.axhline(0.0, **ZERO_LINE)
     ax_terms.set(xlabel="time", ylabel=r"$d_t Q$ and its terms")
     ax_terms.legend(loc="center left", bbox_to_anchor=(1.01, 0.5))
 

@@ -120,10 +120,9 @@ def _assert_close(left: float, right: float, scale: float) -> None:
     assert left == pytest.approx(right, abs=1.0e-11 * max(scale, 1.0e-30))
 
 
-@pytest.mark.parametrize("equation_set, vA", [("inhomogeneous_rmhd_s", 1.3), ("inhomogeneous_rmhd_rho", 1.0)])
+@pytest.mark.parametrize("equation_set", sorted(EQUATION_MODULES))
+@pytest.mark.parametrize("vA", [1.0, 1.3])
 def test_reservoirs_add_up_to_total_energy(equation_set, vA):
-    """The rho set's total_energy weights db_par by 1/alpha, so it only agrees at vA = 1."""
-
     ctx = _context(equation_set, vA=vA)
     budgets = _budgets(ctx, _random_state(ctx))
     total = sum(budgets[name]["value"] for name in ALL)
@@ -169,7 +168,8 @@ def test_exchange_terms_cancel_and_drives_add_up_to_acr(equation_set):
     _assert_close(sum(drives), sum(acr), sum(abs(v) for v in drives + acr))
 
 
-@pytest.mark.parametrize("equation_set, vA", [("inhomogeneous_rmhd_s", 1.3), ("inhomogeneous_rmhd_rho", 1.0)])
+@pytest.mark.parametrize("equation_set", sorted(EQUATION_MODULES))
+@pytest.mark.parametrize("vA", [1.0, 1.3])
 def test_reservoir_dissipation_matches_damping_rates(equation_set, vA):
     """Unequal operators per field, so the rho set's s cross term is exercised."""
 

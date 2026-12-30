@@ -44,35 +44,38 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import RESERVOIRS, budget_rates, budget_rows, read_columns, write_summary_csv
+from vis._matplotlib import COLORS, LABELS, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import (
+    RESERVOIRS, budget_rates, budget_rows, read_columns, run_directory, write_summary_csv,
+)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of the run).")
     parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--hide", nargs="+", default=[], metavar="TERM",
                         help="Budget terms not to draw, e.g. projection (shares and residual still count them).")
-    parser.add_argument("--blocks", type=int, default=4, help="Blocks for the error bars (default 4).")
+    parser.add_argument("--blocks", type=int, default=5, help="Blocks for the error bars; default 5 (0 for none).")
     parser.add_argument("--output", type=Path,
                         help="Image path; default: RUN_DIRECTORY/energy_terms.png. The CSV goes next to it.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
-    output = args.output or run_dir / "energy_terms.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "energy_terms.png").expanduser().resolve()
 
-    columns = read_columns(run_dir / "scalar_diagnostics.csv")
+    try:
+        columns = read_columns(run_dir / "scalar_diagnostics.csv")
+        rows = budget_rows(columns["time"], tmin=args.tmin, tmax=args.tmax)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     missing = [name for name in RESERVOIRS if f"{name}_rhs_total" not in columns]
     if missing:
         raise SystemExit(f"{run_dir}/scalar_diagnostics.csv has no budget columns for {', '.join(missing)}; "
                          "rerun with a version that writes the energy reservoirs.")
     time = columns["time"]
-    rows = budget_rows(time, tmin=args.tmin, tmax=args.tmax)
     blocks = [block for block in np.array_split(rows, min(max(args.blocks, 1), rows.size)) if block.size]
     t_start, t_end = time[rows[0] - 1], time[rows[-1]]
 
@@ -100,7 +103,7 @@ def main(argv=None):
             labels.append(f"{LABELS.get(term, term)}\n{abs(share):.0%} of {'gains' if rate > 0 else 'losses'}")
             values.append(rate)
             errors.append(error)
-            colors.append("tab:green" if rate > 0 else "tab:red")
+            colors.append(COLORS["gain"] if rate > 0 else COLORS["loss"])
         for term in ("measured_dt", "residual"):
             table.append({"quantity": name, "term": term, "rate": f"{rates[term]:.10e}", "std_err": f"{0.0:.3e}",
                           "share": "nan", "t_start": t_start, "t_end": t_end})
@@ -108,7 +111,7 @@ def main(argv=None):
         position = np.arange(len(values))[::-1]
         ax.barh(position, values, xerr=errors, color=colors, capsize=3)
         ax.set_yticks(position, labels)
-        ax.axvline(0.0, color="black", lw=0.8)
+        ax.axvline(0.0, **ZERO_LINE)
         ax.xaxis.set_major_locator(plt.MaxNLocator(5))
         ax.ticklabel_format(axis="x", style="sci", scilimits=(-2, 3))
         ax.set(xlabel="rate", title=f"{LABELS[name]} (residual {rates['residual']:.1e})")

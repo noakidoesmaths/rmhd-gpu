@@ -163,7 +163,7 @@ its own budget (`<name>`, `<name>_rhs_<term>`, `<name>_rhs_total`):
 | `w_p` | `w_par_b / chi` (thermal pressure) | the `w_par_b` terms times `1/chi` |
 | `w_s` | `cs^2/(gamma^2(gamma-1)) <s^2>/2` (entropy) | `drive_Ks`, `dissipation`, `forcing` |
 
-The six add up to `total_energy` (for the rho set only when `vA = 1`). The
+The six add up to `total_energy`. The
 `exchange_*` terms move energy between `w_par_u` and `w_par_b + w_p` and cancel
 in their sum; the `drive_*` and `buoyancy` terms add up to the `acr_*` channels.
 The box averages lose the `vA d_z W±` transport terms, which average to zero
@@ -720,12 +720,22 @@ python vis/plot_budget.py RUN_DIRECTORY --show           # also opens the figure
 python vis/plot_energy_terms.py RUN_DIRECTORY --tmin 200 --output figs/terms.png
 ```
 
-- the run directory (the folder holding `scalar_diagnostics.csv`) is the first argument; a file
+- the run directory (the folder holding `scalar_diagnostics.csv`) is the first argument; any file
   inside it, such as `scalar_diagnostics.csv` or `spectra.csv`, also works
 - the figure is saved into the run directory as `<script name without plot_>.png`; `--output`
-  puts it elsewhere, and any summary CSV the script writes goes next to the figure
+  puts it elsewhere, and any summary CSV the script writes goes next to the figure. A few names
+  also carry an option: `<quantity>_budget.png`, `<axis>0_energy.png`,
+  `spectrum_2d_<quantity>.png`, `slaved_gradient_scan_<field>.png`. Scripts that make one figure
+  per quantity or snapshot save them in a folder (given in the table) and take `--output-dir`
+- scripts that compare several runs save into the folder holding the runs
 - `--show` also displays the figure, so the scripts work from Spyder (`main([...])`) as well
-- `--tmin` / `--tmax` choose the averaging window where a script averages over time
+- `--tmin` / `--tmax` choose the averaging window where a script averages over time (default: the
+  last 40% of the run). `plot_spectrum_2d.py` averages all saved times by default, and
+  `plot_spectra_states.py` all times after the initial condition. In `plot_energy_budgets.py`,
+  `plot_local_budget_signs.py` and `plot_forcing_modes.py` they choose the times or events used
+  (default: all)
+- error bars come from the means of `--blocks` blocks of the window (default 5); `--average N`
+  merges every N output intervals of a time series, and the last point may cover fewer
 - every quantity has one colour and one label in every plot (z+ red, z- cyan, `du_par` green,
   `db_par` orange, `drho` blue, total black); they are defined once in
   [`vis/_matplotlib.py`](vis/_matplotlib.py)
@@ -737,13 +747,14 @@ python vis/plot_energy_terms.py RUN_DIRECTORY --tmin 200 --output figs/terms.png
 | `plot_scalars.py` | energy-like scalars against time (`--columns`, `--log`) | `scalar_diagnostics.csv` |
 | `plot_budget.py` | `Q(t)`, measured `d_t Q` and every saved `Q_rhs_*` term, with the residual (`--quantity`, default `total_energy`) | `scalar_diagnostics.csv` |
 | `plot_stationarity.py` | whether a window is statistically steady: half-window means against their error, and the window-averaged budget | `scalar_diagnostics.csv` |
-| `plot_spectra.py` | one log-log `E(k_perp)` figure per quantity, coloured by time, into `spectra_plots/` | `spectra.csv` |
+| `plot_spectra.py` | one log-log `E(k_perp)` figure per quantity, coloured by time, into `spectra_plots/`; `--fit-range KMIN KMAX` measures the slope of the time-averaged spectrum | `spectra.csv` |
 | `plot_spectra_prl.py` | the same for `E(k_par)`, with a slope fit, into `spectra_prl_plots/` | `spectra_prl.csv` |
 | `plot_dissipation_split.py` | total dissipation split into its `nu_perp k_perp^(2n)` and `nu_par k_par^(2n)` parts against time, the k_par share, and both dissipation spectra; `--nu-par X` estimates the k_par part another coefficient would give | `scalar_diagnostics.csv`, `spectra.csv`, `spectra_prl.csv`, `resolved_config.toml` |
 | `plot_spectra_states.py` | `E(k_perp)` split into large- and small-amplitude snapshots (above/below the median total energy), with each state's average, into `spectra_states_plots/` | `spectra.csv` |
 | `plot_spectrum_2d.py` | `E(k_perp, k_par)` and the fraction of each `k_perp` shell's energy at each `k_par`, averaged over a window, with the rms `k_par(k_perp)` and a critical-balance guide | `spectra_2d.csv` |
 | `plot_fullfield.py` | 2D slices of one field from each snapshot, into `fullfield_<field>_<dir>/` | `fullfields/*.h5` |
 | `movie_fullfield.py` | the same slices as an mp4 (gif without ffmpeg) | `fullfields/*.h5` |
+| `plot_forcing_modes.py` | controlled-shell forcing: share of the forced energy in the largest mode, `k_f`, and which mode is largest (`--branch`, `--map-scope`) | `forcing_events.csv` (or `scalar_diagnostics.csv`), `forcing_modes.csv` |
 | **Inhomogeneous runs: energy and budgets** | | |
 | `plot_energy_reservoirs.py` | the six reservoirs `W+`, `W-`, `W_par^u`, `W_par^B`, `W^p`, `W_s` and their shares | `scalar_diagnostics.csv` |
 | `plot_energy_budgets.py` | each reservoir's budget term by term against time, with the residual (`--average`, `--hide`, `--separate`) | `scalar_diagnostics.csv` |
@@ -751,6 +762,14 @@ python vis/plot_energy_terms.py RUN_DIRECTORY --tmin 200 --output figs/terms.png
 | `plot_energy_flux.py` | the nonlinear flux `Pi(K)/eps`, to test for a cascade | `energy_flux.csv` |
 | `plot_dcf_ccr_acr.py` | the DCF, CCR and ACR heating channels against time (`--average`) | `scalar_diagnostics.csv`, `input_copy.input` |
 | `plot_net_heating.py` | true net heating `Q_net = Q_CCR + Q_DCF + Q_ACR` against `D_tot - Y_th` (time series, multi-run rates, and channel shares; `--panels`) | `scalar_diagnostics.csv`, `input_copy.input` |
+| `plot_dcf_acr_balance.py` | whether `Q_DCF` and `Q_ACR` cancel at every moment of one run: `Q_DCF` and `-Q_ACR` against time, their residual, and one against the other with `y = x` (`--average`) | `scalar_diagnostics.csv`, `input_copy.input` |
+| `plot_heating_cancellation.py` | how far `Q_DCF` and `Q_ACR` cancel against `K_rho0`: the three rates, the residual next to `Q_CCR`, and the normalised residual (`--min-fraction` flags runs where both are too small) | several runs |
+| `plot_buoyancy_reversal.py` | where the buoyancy power on `z+` changes sign with `K_rho0`: 2-4 runs side by side (buoyancy, dissipation and forcing against time, common scales), or a scan against the predicted neutral gradient `g/(vA^2 + cs^2)` (`--figure time`/`scan`) | several runs |
+| `plot_forcing_reversal.py` | where the forcing power on `z+` changes sign with `K_rho0` or `N^2` (`--x`): buoyancy, forcing, dissipation and their sum, with the regime of each run (buoyancy removes / both supply / forcing extracts) | several runs |
+| `plot_heating_closure.py` | measured against estimated `Q_DCF`, `Q_CCR` and `Q_ACR` with `y = x` and a power-law fit for each sign | several runs |
+| `plot_heating_prediction.py --channel CCR\|DCF\|ACR` | one heating channel against three predictions, each replacing one more measured quantity (`z-`, the fluxes, the compressive amplitudes) by its closure estimate | several runs |
+| `plot_energy_ordering.py` | whether `W+` dominates: `W_s`, `W-` and `W_par^+ + W_par^-` over `W+` against `K_rho0` (the two slow modes are not saved separately) | several runs |
+| `plot_closure_breakdown.py` | measured / estimated `drho`, `z-` and `Q_DCF` against `W_s/W+`, without the runs whose estimate is near zero (`--min-drive`) | several runs |
 | `plot_z_profiles.py` | `(t, z)` maps of the perpendicular averages | `z_profiles.csv` |
 | `plot_z_rms_terms.py` | size (rms over `z`) of each term of the local-in-z budgets | `z_profiles.csv` |
 | `plot_local_budget_signs.py` | gain and loss of each local budget term, one figure per energy (`--energy`) in `local_budget_signs/`, with `N^2` in the title | `z_profiles.csv` |

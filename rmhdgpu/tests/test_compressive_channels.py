@@ -25,6 +25,7 @@ from rmhdgpu.grid import build_grid
 from rmhdgpu.masks import build_dealias_mask
 from rmhdgpu.operators import dx, dy, inv_lap_perp, lap_perp
 from rmhdgpu.state import State
+from rmhdgpu.steppers import state_linear_combination
 from rmhdgpu.workspace import Workspace
 
 
@@ -132,6 +133,37 @@ def test_acr_channels_sum_to_stratification_source(equation_set: str) -> None:
 
     total = sum(fluxes[name] for name in channels.ACR_CHANNELS)
     assert total == pytest.approx(expected, rel=1.0e-11, abs=1.0e-14)
+
+
+@pytest.mark.parametrize("equation_set", sorted(EQUATION_MODULES))
+def test_ideal_budgets_close_along_full_rhs(equation_set: str) -> None:
+    """Along `ideal_rhs`, each conserved quantity changes at exactly its booked source rate.
+
+    `PHYSICS` has `vA != 1` on purpose: `du_par_t = vA^2 dz(db_par)` and
+    `db_par_t = alpha dz(du_par)` conserve `|du_par|^2 + w |db_par|^2` only for
+    `w = vA^2/alpha`, and a weight without the `vA^2` still passes at `vA = 1`.
+    """
+
+    module = EQUATION_MODULES[equation_set]
+    config, backend, grid, fft, workspace, mask = _build_context(equation_set)
+    state = _random_state(module, backend, grid, fft, mask)
+    rhs = module.ideal_rhs(state, grid, fft, workspace, config, dealias_mask=mask)
+    budgets = module.compute_conserved_quantity_budgets(state, grid=grid, backend=backend, params=config)
+
+    # The quantities are quadratic, so this centred difference along the RHS is
+    # exact apart from round-off, whatever the step.
+    step = 1.0e-2
+    ahead, behind = (
+        module.conserved_quantity_values(
+            state_linear_combination(state, [(1.0, state), (sign * step, rhs)]),
+            grid=grid, backend=backend, params=config,
+        )
+        for sign in (1.0, -1.0)
+    )
+    for name in ("total_energy", "w_plus", "w_minus"):
+        measured = (ahead[name] - behind[name]) / (2.0 * step)
+        booked = sum(budgets[name]["rhs_terms"].values())
+        assert measured == pytest.approx(booked, rel=1.0e-9, abs=1.0e-12), name
 
 
 @pytest.mark.parametrize("equation_set", sorted(EQUATION_MODULES))

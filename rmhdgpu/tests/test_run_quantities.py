@@ -1,6 +1,7 @@
 """Checks for vis/run_quantities.py, the one place derived run quantities are defined."""
 
 import csv
+import importlib
 
 import numpy as np
 import pytest
@@ -312,3 +313,74 @@ def test_isotropic_eta_turb_changes_only_the_estimates_containing_it(tmp_path):
     np.testing.assert_allclose(isotropic.q_ccr_predicted, measured.q_ccr_predicted)  # Eq. (75)
     with pytest.raises(ValueError, match="Unknown eta_turb mode"):
         rq.load_run(run_dir, ["drho"], eta_mode="bogus")
+
+
+def test_run_directory_accepts_any_file_inside_a_run(tmp_path):
+    (tmp_path / "fullfields").mkdir()
+    for name in ("spectra.csv", "fullfields/fullfield_0001.h5"):
+        (tmp_path / name).touch()
+        assert rq.run_directory(tmp_path / name) == tmp_path.resolve()
+    assert rq.run_directory(tmp_path) == tmp_path.resolve()
+    assert rq.resolve_run_dirs([str(tmp_path / "spectra.csv"), str(tmp_path)]) == [tmp_path.resolve()]
+
+
+def test_merging_keeps_the_leftover_interval_and_the_integral():
+    time = np.array([0.0, 1.0, 3.0, 4.0, 6.0, 7.0])
+    rate = np.array([99.0, 1.0, 2.0, 3.0, 4.0, 5.0])  # row 0 has no interval, so 99 must not enter
+    ends = rq.merged_interval_ends(time, 2)
+    np.testing.assert_array_equal(ends, [0, 2, 4, 5])
+    merged = rq.merged_rate(rate, time, ends)
+    np.testing.assert_allclose(merged, [5 / 3, 11 / 3, 5])
+    # The merged rates carry the same total as the saved ones, 1 + 4 + 3 + 8 + 5.
+    assert np.sum(merged * np.diff(time[ends])) == pytest.approx(21.0)
+    np.testing.assert_array_equal(rq.merged_interval_ends(time, 5), [0, 5])  # nothing left over
+
+
+def test_interval_mean_and_block_error_weights():
+    time = np.array([0.0, 1.0, 4.0, 5.0, 8.0])
+    rate = np.array([99.0, 1.0, 5.0, 2.0, 6.0])
+    rows = np.arange(1, 5)
+    interval = np.diff(time)
+    assert rq.interval_mean(rate, time, rows) == pytest.approx((1 + 15 + 2 + 18) / 8)
+    # Block means: weighted (4, 5) and plain (3, 4), so the same scatter of 1 between the blocks.
+    assert rq.block_error(rate[rows], 2, weights=interval) == pytest.approx(0.5)
+    assert rq.block_error([1.0, 1.0, 5.0, 1.0], 2, weights=[1, 1, 3, 1]) == pytest.approx(1.5)
+    assert rq.block_error([1.0, 1.0, 5.0, 1.0], 2) == pytest.approx(1.0)
+    assert np.isnan(rq.block_error(rate[rows], 0)) and np.isnan(rq.block_error(rate[rows], 3))
+
+
+def test_read_z_profiles_selects_the_window(tmp_path):
+    with pytest.raises(ValueError, match="z_profiles.csv not found"):
+        rq.read_z_profiles(tmp_path)
+    lines = ["time,z,quantity,value"] + [f"{t},{z},w_plus,{10 * t + z}" for t in (0, 1, 2) for z in (0, 0.5)]
+    (tmp_path / "z_profiles.csv").write_text("\n".join(lines), encoding="utf-8")
+    times, z, profiles = rq.read_z_profiles(tmp_path, tmin=1)
+    np.testing.assert_array_equal(times, [1, 2])
+    np.testing.assert_array_equal(z, [0, 0.5])
+    np.testing.assert_array_equal(profiles["w_plus"], [[10, 10.5], [20, 20.5]])
+
+
+SINGLE_RUN_SCRIPTS = [
+    "budget", "buoyancy_mechanism", "chi_a", "chi_rhs", "dcf_acr_balance", "dcf_ccr_acr", "dissipation_split", "energy_budgets",
+    "energy_flux", "energy_reservoirs", "energy_terms", "flux_closure", "flux_spectra", "flux_time",
+    "forcing_modes", "fullfield", "heating_cancellation", "kpar0_energy", "kpar0_maps", "local_budget_signs", "net_heating", "scalars",
+    "slaved_gradient_scan", "slaved_projection", "spectra", "spectra_prl", "spectra_states", "spectrum_2d",
+    "stationarity", "z_profiles", "z_rms_terms", "zplus_heating",
+]
+
+
+@pytest.mark.parametrize("name", SINGLE_RUN_SCRIPTS)
+def test_missing_run_data_gives_a_message_not_a_traceback(tmp_path, name):
+    module = importlib.import_module(f"vis.plot_{name}")
+    with pytest.raises(SystemExit) as error:
+        module.main([str(tmp_path)])
+    assert isinstance(error.value.code, str)  # a message; argparse errors have code 2
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("name", ["dcf_acr_balance", "dcf_ccr_acr", "energy_budgets", "flux_time", "net_heating"])
+def test_average_must_be_positive(tmp_path, name, capsys):
+    module = importlib.import_module(f"vis.plot_{name}")
+    with pytest.raises(SystemExit):
+        module.main([str(tmp_path), "--average", "0"])
+    assert "--average must be at least 1" in capsys.readouterr().err

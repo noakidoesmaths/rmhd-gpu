@@ -24,7 +24,6 @@ from rmhdgpu.state import State
 from vis.plot_spectrum_2d import main as plot_spectrum_2d_main
 from vis.plot_spectrum_2d import time_averaged_spectrum_2d
 
-# vA = 1: the drho energy weight of the rho set is only exact there (see its derived_parameters).
 PHYSICS = {"vA": 1.0, "cs2_over_vA2": 0.4, "g": 0.35, "K_p0": 0.9, "K_rho0": 2.1}
 NOKIA_SETS = ("inhomogeneous_rmhd_rho", "inhomogeneous_rmhd_s")
 # A cubic-ish 2 pi box, and a non-cubic, non-2 pi box (Config requires even Nz).

@@ -75,7 +75,7 @@ def _freeze_layout(fig, title, title_texts):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, its fullfields/ folder, or one snapshot .h5 file.")
+    parser.add_argument("run_dir", type=Path, help="Run directory or any file inside it; one snapshot .h5 file gives only that snapshot.")
     parser.add_argument("--field", default="psi", help="Field to animate (e.g. psi, omega, z_plus, du_par, drho).")
     parser.add_argument("--slice-dir", choices=list(AXES), default="z", help="Axis normal to the slice.")
     parser.add_argument("--slice-index", type=int, help="Grid index of the slice (default: the middle).")

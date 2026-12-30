@@ -48,12 +48,13 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
-from vis.plot_spectra import guide_line, read_spectra_csv
+from vis.plot_spectra import guide_line
+from vis.run_quantities import read_spectra_csv, run_directory
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or its spectra.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--quantities", nargs="+", metavar="QUANTITY",
                         help="Quantities to plot (default: every quantity in the file).")
     parser.add_argument("--state-quantity", metavar="QUANTITY",
@@ -70,12 +71,13 @@ def main(argv=None):
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
     args = parser.parse_args(argv)
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
+    run_dir = run_directory(args.run_dir)
     output_dir = (args.output_dir or run_dir / "spectra_states_plots").expanduser().resolve()
 
-    spectra = read_spectra_csv(run_dir / "spectra.csv")
+    try:
+        spectra = read_spectra_csv(run_dir / "spectra.csv")
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     quantities = args.quantities or sorted(spectra)
     missing = [name for name in quantities + [args.state_quantity] if name is not None and name not in spectra]
     if missing:

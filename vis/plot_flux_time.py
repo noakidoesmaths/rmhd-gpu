@@ -42,13 +42,15 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, finalize_figure, import_pyplot, run_name
-from vis.run_quantities import ETA_LABELS, LPERP_LABELS, add_eta_arg, add_lperp_arg, load_run, run_window
+from vis._matplotlib import COLORS, WINDOW_BAND, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis.run_quantities import (
+    ETA_LABELS, LPERP_LABELS, add_eta_arg, add_lperp_arg, load_run, run_directory, run_window,
+)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory with input_copy.input and scalar_diagnostics.csv.")
+    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of the run).")
     parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--average", type=int, default=1, metavar="N",
@@ -61,24 +63,26 @@ def main(argv=None):
     if args.average < 1:
         parser.error("--average must be at least 1.")
 
-    run_dir = args.run_dir.expanduser().resolve()
-    if run_dir.is_file():  # the CSV was given
-        run_dir = run_dir.parent
-    output = args.output or run_dir / "flux_time.png"
+    run_dir = run_directory(args.run_dir)
+    output = (args.output or run_dir / "flux_time.png").expanduser().resolve()
     try:
         run = load_run(run_dir, ["drho"], lperp_mode=args.lperp_mode, eta_mode=args.eta_mode)
         window = run_window(run, tmin=args.tmin, tmax=args.tmax)
     except ValueError as error:
-        parser.error(str(error))
+        raise SystemExit(str(error)) from None
 
-    # First row of each group of N saved times; the last group may be shorter.
+    t_start, t_end = run.times[window][0], run.times[window][-1]
+
+    # The fluxes are saved at each output time, not averaged over the output interval
+    # like the budget terms, so groups of N saved times get a plain mean.
+    # First row of each group; the last group may be shorter.
     starts = np.arange(0, run.times.size, args.average)
     counts = np.diff(np.append(starts, run.times.size))
 
     def averaged(values):
         return np.add.reduceat(values, starts) / counts
 
-    t = averaged(run.times)
+    time = averaged(run.times)
 
     plt = import_pyplot(show=args.show)
     fig, (ax_rho, ax_psi, ax_parts) = plt.subplots(3, 1, figsize=(11, 11.5), sharex=True)
@@ -88,12 +92,12 @@ def main(argv=None):
         (ax_psi, run.v_psi_x, run.v_psi_x_predicted, run.f_psi, COLORS["total"],
          r"V_{\psi,x}", r"(F_u + v_S^2 F_B/v_A^2)"),
     ):
-        ax.plot(t, averaged(measured), color=color, lw=1.2,
+        ax.plot(time, averaged(measured), color=color, lw=1.2,
                 label=f"measured, mean {measured[window].mean():.3g}")
-        ax.plot(t, averaged(estimate), color=color, ls="--",
+        ax.plot(time, averaged(estimate), color=color, ls="--",
                 label=rf"estimate $\eta_{{\rm turb}}{drive_symbol}$, mean {estimate[window].mean():.3g}")
-        ax.axhline(0.0, color="black", lw=0.6)
-        ax.axvspan(run.times[window][0], run.times[window][-1], color="0.92", zorder=0)
+        ax.axhline(0.0, **ZERO_LINE)
+        ax.axvspan(t_start, t_end, **WINDOW_BAND)
         if not np.isfinite(measured).any():
             ax.text(0.5, 0.5, f"${symbol}$ was not saved by this run", transform=ax.transAxes, ha="center")
         ax.set(ylabel=f"${symbol}$", title=f"${symbol}$,  drive ${drive_symbol}$ = {drive:.4g}")
@@ -106,12 +110,12 @@ def main(argv=None):
         ("du_par", run.v_psi_x_du_par, run.v_psi_x_du_par_predicted,
          r"-\langle(\delta u_\parallel/v_A)\,\delta B_x/B_0\rangle", r"F_u"),
     ):
-        ax_parts.plot(t, averaged(measured), color=COLORS[name], lw=1.2,
+        ax_parts.plot(time, averaged(measured), color=COLORS[name], lw=1.2,
                       label=f"${label}$, mean {measured[window].mean():.3g}")
-        ax_parts.plot(t, averaged(estimate), color=COLORS[name], ls="--",
+        ax_parts.plot(time, averaged(estimate), color=COLORS[name], ls="--",
                       label=rf"estimate $\eta_{{\rm turb}}{drive_symbol}$, mean {estimate[window].mean():.3g}")
-    ax_parts.axhline(0.0, color="black", lw=0.6)
-    ax_parts.axvspan(run.times[window][0], run.times[window][-1], color="0.92", zorder=0)
+    ax_parts.axhline(0.0, **ZERO_LINE)
+    ax_parts.axvspan(t_start, t_end, **WINDOW_BAND)
     if not np.isfinite(run.v_psi_x_db_par).any():
         ax_parts.text(0.5, 0.5, "the parts were not saved and cannot be recovered",
                       transform=ax_parts.transAxes, ha="center")

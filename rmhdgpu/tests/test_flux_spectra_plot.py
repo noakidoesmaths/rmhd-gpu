@@ -50,11 +50,10 @@ def test_window_mean_and_running_totals(tmp_path, figures):
     np.testing.assert_allclose(vertical, [2, 4])
 
 
-def test_run_without_flux_spectra_is_an_error(tmp_path, capsys):
+def test_run_without_flux_spectra_is_an_error(tmp_path):
     run_dir = write_flux_run(tmp_path / "run", {"z_plus": [0, 1, 1, 0]})
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="no flux spectra"):
         plot_flux_spectra.main([str(run_dir)])
-    assert "no flux spectra" in capsys.readouterr().err
 
 
 def test_plot_spectra_keeps_negative_fluxes(tmp_path, figures):
