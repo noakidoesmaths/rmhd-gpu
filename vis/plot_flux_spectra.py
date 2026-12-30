@@ -34,7 +34,9 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, REFERENCE_LINE, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, LABELS, REFERENCE_LINE, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.run_quantities import (
     KPERP_LABELS, load_run, read_spectra_csv, resolve_lperp, run_directory, run_window,
 )
@@ -49,6 +51,7 @@ def main(argv=None):
     parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/flux_spectra.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -75,7 +78,7 @@ def main(argv=None):
     # Shell n holds n dk <= k_perp < (n + 1) dk and is labelled by its centre.
     upper_edge = kperp + kperp[0]
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, axes = plt.subplots(2, 2, figsize=(12, 8), sharex=True)
     (ax_rho, ax_psi), (ax_rho_sum, ax_psi_sum) = axes
 

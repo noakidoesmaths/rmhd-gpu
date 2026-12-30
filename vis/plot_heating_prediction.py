@@ -52,7 +52,7 @@ if __package__ in {None, ""}:
 import numpy as np
 from matplotlib.colors import LogNorm
 
-from vis._matplotlib import REFERENCE_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import REFERENCE_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.plot_heating_closure import fit_power_law
 from vis.run_quantities import (
     add_lperp_arg, block_error, budget_rows, ccr_heating_estimate, column, dcf_heating_estimate, default_output_dir,
@@ -119,6 +119,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path,
                         help="Image path (CSVs go next to it); default: <channel>_prediction.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
     ylabel, panels = CHANNELS[args.channel]
 
@@ -161,7 +162,7 @@ def main(argv=None):
     output = (args.output or default_output_dir(run_dirs) / default_name).expanduser().resolve()
     write_summary_csv(rows, output.with_suffix(".csv"))
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, axes = plt.subplots(1, 3, figsize=(17, 7.0), sharex=True, sharey=True)
     norm_values = chi_a[np.isfinite(chi_a) & (chi_a > 0.0)]
     chi_low, chi_high = (norm_values.min(), norm_values.max()) if norm_values.size else (1.0, 1.0)

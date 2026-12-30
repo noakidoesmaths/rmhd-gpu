@@ -37,7 +37,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import COLORS, LABELS, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import RESERVOIRS, merged_interval_ends, merged_rate, read_columns, run_directory
 
 
@@ -73,6 +73,7 @@ def main(argv=None):
                              "named <output stem>_<reservoir>.png.")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/energy_budgets.png.")
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
     if args.average < 1:
         parser.error("--average must be at least 1.")
@@ -117,7 +118,7 @@ def main(argv=None):
     if hidden:
         merged += f" ({', '.join(hidden)} not drawn)"
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, axes = plt.subplots(2, 3, figsize=(17, 9.5), sharex=True)
     for ax, name in zip(axes.flat, RESERVOIRS):
         draw_budget(ax, t_mid[shown], *budgets[name], args.hide)

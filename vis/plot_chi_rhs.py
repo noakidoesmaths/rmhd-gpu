@@ -30,7 +30,7 @@ if __package__ in {None, ""}:
 import numpy as np
 from matplotlib.ticker import FormatStrFormatter
 
-from vis._matplotlib import COLORS, REFERENCE_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import COLORS, REFERENCE_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import (
     LPERP_LABELS, add_lperp_arg, elsasser_rms, read_columns, resolve_lperp, run_directory, safe_divide,
     time_window, turbulence_strength,
@@ -51,6 +51,7 @@ def main(argv=None):
     add_lperp_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/chi_rhs.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -81,7 +82,7 @@ def main(argv=None):
     lin_minus = columns["rms_lin_z_minus"]
     both_resolved = (lin_plus > ROUNDOFF * lin_minus) & (lin_minus > ROUNDOFF * lin_plus)
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, (ax_plus, ax_minus, ax_ratio, ax_entropy) = plt.subplots(4, 1, sharex=True, figsize=(9.5, 11.0))
     for ax, branch, opposite, sign in ((ax_plus, "plus", "minus", "+"), (ax_minus, "minus", "plus", "-")):
         color = COLORS[f"z_{branch}"]

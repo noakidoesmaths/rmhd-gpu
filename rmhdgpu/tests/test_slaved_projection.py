@@ -117,7 +117,7 @@ def test_old_csv_plots_the_measured_curve_and_names_the_empty_ones(run_dir, monk
         plt.close(fig)
 
     monkeypatch.setattr(projection, "finalize_figure", capture_notes)
-    projection.main([str(run_dir), "--fields", "db_par"])
+    projection.main([str(run_dir), "--panels", "db_par", "z_ratio", "elsasser", "perp"])
     field, reflection, elsasser, perp = notes
     assert field == ["No data in this CSV for:\nestimate (Eq. 47)"]
     assert len(reflection) == 1 and "measured" in reflection[0]
@@ -139,10 +139,10 @@ def test_csv_measured_chi_and_title_average(run_dir, monkeypatch):
         plt.close(fig)
 
     monkeypatch.setattr(projection, "finalize_figure", capture_title)
-    projection.main([str(run_dir), "--fields", "db_par"])
+    projection.main([str(run_dir), "--panels", "db_par"])
     assert r"mean $\chi_A$ = 4" in titles[-1]
     write_columns(run_dir, {**columns, "k_prl_plus": [0, 0, 0]})  # chi_A undefined everywhere
-    projection.main([str(run_dir), "--fields", "db_par"])
+    projection.main([str(run_dir), "--panels", "db_par"])
     assert r"mean $\chi_A$ = n/a" in titles[-1]
 
 
@@ -201,9 +201,62 @@ def test_panels_show_the_fields_then_eq73_z_and_perp_amplitudes(run_dir, monkeyp
     projection.main([str(run_dir)])
 
 
+@pytest.mark.parametrize("panel", projection.PANELS)
+def test_any_single_panel_can_be_drawn(run_dir, monkeypatch, panel):
+    write_full_csv(run_dir)
+    figures = []
+
+    def capture(fig, *, output_path, show, plt):
+        figures.append([(ax.get_title(), len(ax.lines)) for ax in fig.axes])
+        plt.close(fig)
+
+    monkeypatch.setattr(projection, "finalize_figure", capture)
+    projection.main([str(run_dir)])
+    projection.main([str(run_dir), "--panels", panel])
+    assert figures[1] == [figures[0][projection.PANELS.index(panel)]]
+
+
+def test_two_panels_are_side_by_side_in_the_order_given(run_dir, monkeypatch):
+    write_full_csv(run_dir)
+
+    def check(fig, *, output_path, show, plt):
+        assert fig.axes[0].get_gridspec().get_geometry() == (1, 2)
+        assert [ax.get_title() for ax in fig.axes] == ["Elsasser amplitudes", projection.LABELS["drho"]]
+        plt.close(fig)
+
+    monkeypatch.setattr(projection, "finalize_figure", check)
+    projection.main([str(run_dir), "--panels", "elsasser", "drho"])
+
+
+def test_two_runs_are_compared_in_columns_with_a_shared_y_axis(run_dir, tmp_path, monkeypatch):
+    runs = [tmp_path / "first", tmp_path / "second"]
+    for path, drho in zip(runs, (1, 5)):
+        path.mkdir()
+        (path / "input_copy.input").write_text((run_dir / "input_copy.input").read_text(), encoding="utf-8")
+        write_columns(path, {"time": [0, 1], "w_plus": [4, 1], "w_minus": [1, 1], "k_perp_plus": [4, 5],
+                             "w_plus_align": [0.2, 0.4], "drho_rms": [drho, drho]})
+    outputs = []
+
+    def check(fig, *, output_path, show, plt):
+        outputs.append(output_path)
+        axes = np.reshape(fig.axes, (2, 2))  # rows: drho, z_ratio; columns: the runs
+        for i, path in enumerate(runs):
+            run = load_run(path, ["drho"])
+            assert path.name in axes[0, i].get_title()
+            np.testing.assert_allclose(axes[0, i].lines[0].get_ydata(), run.measured["drho"])
+            np.testing.assert_allclose(axes[1, i].lines[1].get_ydata(), run.z_ratio_predicted)
+        for row in axes:
+            assert row[0].get_ylim() == row[1].get_ylim()
+        plt.close(fig)
+
+    monkeypatch.setattr(projection, "finalize_figure", check)
+    projection.main([*map(str, runs), "--panels", "drho", "z_ratio"])
+    assert outputs == [tmp_path / "slaved_projection_compare.png"]
+
+
 def test_cli_saves_selected_field(run_dir):
     write_old_csv(run_dir)
-    output = projection.main([str(run_dir), "--fields", "db_par"])
+    output = projection.main([str(run_dir), "--panels", "db_par"])
     assert output == run_dir / "slaved_projection.png"
     assert output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 

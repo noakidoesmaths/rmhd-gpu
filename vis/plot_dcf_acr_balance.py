@@ -29,7 +29,9 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, WINDOW_BAND, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, WINDOW_BAND, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.plot_heating_cancellation import cancellation
 from vis.plot_net_heating import load_net_heating
 from vis.run_quantities import merged_interval_ends, merged_rate, run_directory, write_summary_csv
@@ -45,6 +47,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path,
                         help="Image path (CSV goes next to it); default: RUN_DIRECTORY/dcf_acr_balance.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
     if args.average < 1:
         parser.error("--average must be at least 1.")
@@ -72,7 +75,7 @@ def main(argv=None):
     print(", ".join(f"{name} = {value:.3g}" for name, value in summary.items() if name != "run"))
     write_summary_csv([summary], output.with_suffix(".csv"))
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig = plt.figure(figsize=(14, 6.2))
     grid = fig.add_gridspec(2, 2, width_ratios=(1.35, 1), height_ratios=(2, 1))
     ax_rates = fig.add_subplot(grid[0, 0])

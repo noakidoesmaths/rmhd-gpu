@@ -42,7 +42,9 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, WINDOW_BAND, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, WINDOW_BAND, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.run_quantities import (
     ETA_LABELS, LPERP_LABELS, add_eta_arg, add_lperp_arg, load_run, run_directory, run_window,
 )
@@ -59,6 +61,7 @@ def main(argv=None):
     add_eta_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/flux_time.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
     if args.average < 1:
         parser.error("--average must be at least 1.")
@@ -84,7 +87,7 @@ def main(argv=None):
 
     time = averaged(run.times)
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, (ax_rho, ax_psi, ax_parts) = plt.subplots(3, 1, figsize=(11, 11.5), sharex=True)
     for ax, measured, estimate, drive, color, symbol, drive_symbol in (
         (ax_rho, run.v_rho_x, run.v_rho_x_predicted, run.drives["drho"], COLORS["drho"],

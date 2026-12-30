@@ -729,6 +729,10 @@ python vis/plot_energy_terms.py RUN_DIRECTORY --tmin 200 --output figs/terms.png
   per quantity or snapshot save them in a folder (given in the table) and take `--output-dir`
 - scripts that compare several runs save into the folder holding the runs
 - `--show` also displays the figure, so the scripts work from Spyder (`main([...])`) as well
+- `--thesis` makes a figure for LaTeX: larger fonts, no figure title (it is printed instead, for the
+  caption), no run names on the points, and a vector `.pdf` next to the `.png`. `--no-title` drops only
+  the title, and `--thesis --title` keeps it. `plot_flux_closure.py` and `plot_net_heating.py` also take
+  `--no-point-labels` on its own
 - `--tmin` / `--tmax` choose the averaging window where a script averages over time (default: the
   last 40% of the run). `plot_spectrum_2d.py` averages all saved times by default, and
   `plot_spectra_states.py` all times after the initial condition. In `plot_energy_budgets.py`,
@@ -747,8 +751,8 @@ python vis/plot_energy_terms.py RUN_DIRECTORY --tmin 200 --output figs/terms.png
 | `plot_scalars.py` | energy-like scalars against time (`--columns`, `--log`) | `scalar_diagnostics.csv` |
 | `plot_budget.py` | `Q(t)`, measured `d_t Q` and every saved `Q_rhs_*` term, with the residual (`--quantity`, default `total_energy`) | `scalar_diagnostics.csv` |
 | `plot_stationarity.py` | whether a window is statistically steady: half-window means against their error, and the window-averaged budget | `scalar_diagnostics.csv` |
-| `plot_spectra.py` | one log-log `E(k_perp)` figure per quantity, coloured by time, into `spectra_plots/`; `--fit-range KMIN KMAX` measures the slope of the time-averaged spectrum | `spectra.csv` |
-| `plot_spectra_prl.py` | the same for `E(k_par)`, with a slope fit, into `spectra_prl_plots/` | `spectra_prl.csv` |
+| `plot_spectra.py` | one log-log `E(k_perp)` figure per quantity, coloured by time, into `spectra_plots/`; `--fit-range KMIN KMAX` measures the slope of the time-averaged spectrum; several runs are compared side by side, into `spectra_plots_compare/` | `spectra.csv` |
+| `plot_spectra_prl.py` | the same for `E(k_par)`, with a slope fit, into `spectra_prl_plots/` (several runs: `spectra_prl_plots_compare/`) | `spectra_prl.csv` |
 | `plot_dissipation_split.py` | total dissipation split into its `nu_perp k_perp^(2n)` and `nu_par k_par^(2n)` parts against time, the k_par share, and both dissipation spectra; `--nu-par X` estimates the k_par part another coefficient would give | `scalar_diagnostics.csv`, `spectra.csv`, `spectra_prl.csv`, `resolved_config.toml` |
 | `plot_spectra_states.py` | `E(k_perp)` split into large- and small-amplitude snapshots (above/below the median total energy), with each state's average, into `spectra_states_plots/` | `spectra.csv` |
 | `plot_spectrum_2d.py` | `E(k_perp, k_par)` and the fraction of each `k_perp` shell's energy at each `k_par`, averaged over a window, with the rms `k_par(k_perp)` and a critical-balance guide | `spectra_2d.csv` |
@@ -763,7 +767,7 @@ python vis/plot_energy_terms.py RUN_DIRECTORY --tmin 200 --output figs/terms.png
 | `plot_dcf_ccr_acr.py` | the DCF, CCR and ACR heating channels against time (`--average`) | `scalar_diagnostics.csv`, `input_copy.input` |
 | `plot_net_heating.py` | true net heating `Q_net = Q_CCR + Q_DCF + Q_ACR` against `D_tot - Y_th` (time series, multi-run rates, and channel shares; `--panels`) | `scalar_diagnostics.csv`, `input_copy.input` |
 | `plot_dcf_acr_balance.py` | whether `Q_DCF` and `Q_ACR` cancel at every moment of one run: `Q_DCF` and `-Q_ACR` against time, their residual, and one against the other with `y = x` (`--average`) | `scalar_diagnostics.csv`, `input_copy.input` |
-| `plot_heating_cancellation.py` | how far `Q_DCF` and `Q_ACR` cancel against `K_rho0`: the three rates, the residual next to `Q_CCR`, and the normalised residual (`--min-fraction` flags runs where both are too small) | several runs |
+| `plot_heating_cancellation.py` | how far `Q_DCF` and `Q_ACR` cancel across a scan (`--x`, default `K_rho0`): the three rates, the residual next to `Q_CCR`, and the normalised residual (`--min-fraction` flags runs where both are too small); `--relative-residual` adds the residual over `Q_CCR` | several runs |
 | `plot_buoyancy_reversal.py` | where the buoyancy power on `z+` changes sign with `K_rho0`: 2-4 runs side by side (buoyancy, dissipation and forcing against time, common scales), or a scan against the predicted neutral gradient `g/(vA^2 + cs^2)` (`--figure time`/`scan`) | several runs |
 | `plot_forcing_reversal.py` | where the forcing power on `z+` changes sign with `K_rho0` or `N^2` (`--x`): buoyancy, forcing, dissipation and their sum, with the regime of each run (buoyancy removes / both supply / forcing extracts) | several runs |
 | `plot_heating_closure.py` | measured against estimated `Q_DCF`, `Q_CCR` and `Q_ACR` with `y = x` and a power-law fit for each sign | several runs |
@@ -780,12 +784,15 @@ python vis/plot_energy_terms.py RUN_DIRECTORY --tmin 200 --output figs/terms.png
 | **Inhomogeneous runs: turbulence and closures** | | |
 | `plot_chi_a.py` | `chi_A` and its factors against time, for one or more runs | `scalar_diagnostics.csv` |
 | `plot_chi_rhs.py` | nonlinear-to-linear RHS ratios of each Elsasser branch and of the entropy, with `chi_RMS/chi_A` per branch | `scalar_diagnostics.csv` |
-| `plot_slaved_projection.py` | measured compressive amplitudes against the slaving estimate (Eq. 47) | `scalar_diagnostics.csv`, `input_copy.input` |
+| `plot_slaved_projection.py` | measured compressive amplitudes and `z-/z+` against their slaving estimates (Eqs. 47, 73); choose panels with `--panels`, give several runs to compare them side by side | `scalar_diagnostics.csv`, `input_copy.input` |
 | `plot_zplus_heating.py` | DCF and CCR loss of `z+` against their closure estimates (Eqs. 69, 75) | `scalar_diagnostics.csv`, `input_copy.input` |
 | `plot_buoyancy_mechanism.py` | sketch and measured rates of the buoyancy mechanism | `scalar_diagnostics.csv`, `input_copy.input` |
 | `plot_flux_time.py` | the fluxes `V_rho_x` and `V_psi_x` against time with their closure estimates (Eqs. 80, 85), and `V_psi_x` split into its `db_par` and `du_par` parts, for one run (`--average`) | `scalar_diagnostics.csv`, `input_copy.input` |
 | `plot_flux_spectra.py` | which `k_perp` carry `V_rho_x` and the two parts of `V_psi_x`: time-averaged flux per shell and its running total, against both `1/l_perp` definitions | `spectra.csv`, `scalar_diagnostics.csv`, `input_copy.input` |
-| `plot_flux_closure.py` | window-averaged flux closures and density lifetime (`T_rho`) against `chi_A`, one point per run (`--panels`) | several runs |
+| `plot_flux_closure.py` | window-averaged flux closures and density lifetime (`T_rho`) against `chi_A` or another `--x`, one point per run (`--panels`); `V_rho_over_eta` and `V_psi_over_eta` do not divide by the drive, so they show flux reversals | several runs |
+| `plot_flux_decomposition.py` | the `db_par` and `du_par` parts of `V_psi_x` and their sum against their estimates across a scan (`--x`), on a common axis | several runs |
+| `plot_equilibrium_comparison.py` | pressure-supported, magnetically supported and mixed equilibria (marker, from `f_B = vA^2 K_b0/g`) on the same axes: amplitudes, transport, heating and cancellation (`--panels`, `--x`) | several runs |
+| `plot_closure_summary.py` | heatmap of measured / estimated for every closure estimate, one column per run: red underpredicted, blue overpredicted, hatched wrong sign, grey no usable estimate | several runs |
 | `plot_slaved_gradient_scan.py` | saturated rms against background drive across a scan, one figure per field (`--fields`) | several runs |
 
 [`vis/run_quantities.py`](vis/run_quantities.py) is not a plot: it is the one place the
@@ -798,7 +805,11 @@ run = load_run("RUN_DIRECTORY")
 run.q_dcf, run.q_dcf_predicted
 ```
 
-`plot_flux_time.py`, `plot_flux_closure.py` and `plot_zplus_heating.py` take
+The multi-run plots `plot_flux_closure.py`, `plot_heating_cancellation.py`, `plot_flux_decomposition.py`,
+`plot_equilibrium_comparison.py` and `plot_closure_summary.py` share one set of `--x` axes: `chi_A`, `K_rho0`,
+`K_b0`, `K_p0`, `F_rho`, `F_psi`, `f_B`, `N2`, `Ws_over_Wplus` and `zminus_over_zplus`.
+
+`plot_flux_time.py`, `plot_zplus_heating.py` and the multi-run flux and closure plots take
 `--eta-turb isotropic` to use the paper's `eta_turb = z+ l_perp/4` in the flux and DCF
 estimates. The default, `--eta-turb measured`, is `l_perp z+_x^2/(2 z+)` with the
 measured `z+_x`; the two agree when `z+` is isotropic. From Python:

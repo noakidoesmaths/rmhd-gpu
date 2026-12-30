@@ -21,6 +21,9 @@ Conventions shared by all scripts (see vis/plot_kpar0_energy.py):
     - `parser.error` reports a bad command-line value; `raise SystemExit(message)`
       reports missing or unusable run data
     - the figure title is `run_name(run_dir) + ": what is plotted"`
+    - `--thesis` makes a figure for LaTeX (`add_thesis_args`): larger fonts, no
+      figure title (it is printed instead, for the caption) and a vector .pdf next
+      to the .png. `--title` / `--no-title` set the title on its own
 
 Without `--show`, scripts use the noninteractive `Agg` backend so they work as
 batch plot writers. With `--show`, the active backend is kept, so the same
@@ -29,10 +32,13 @@ script works from Spyder, IPython or a normal command line.
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 from typing import Any
 
 import matplotlib
+import numpy as np
+from matplotlib.ticker import FuncFormatter, LogFormatter
 
 
 _INTERACTIVE_BACKENDS = ("QtAgg", "TkAgg", "MacOSX")
@@ -55,6 +61,17 @@ STYLE = {
     "savefig.dpi": 160,
     "image.cmap": "viridis",
 }
+
+# Changes to STYLE for --thesis. Fonts are 1.3 times larger, because LaTeX shrinks a wide
+# figure to the text width. pdf.fonttype 42 embeds real fonts, so PDF text stays selectable.
+THESIS_STYLE = {
+    **{name: 1.3 * size for name, size in STYLE.items() if name.endswith(("size", "fontsize"))},
+    "lines.linewidth": 2.0,
+    "pdf.fonttype": 42,
+}
+
+# Set by import_pyplot and read by finalize_figure, so that a script states its options once.
+_options = {"thesis": False, "title": True}
 
 # One colour per quantity. Fields and the reservoirs holding their energy share
 # a colour: z+ and W+ are red, z- and W- cyan, du_par and W_par^u green,
@@ -153,13 +170,22 @@ def run_name(run_dir) -> str:
     return f"{run_dir.parent.name}/{run_dir.name}"
 
 
-def import_pyplot(*, show: bool) -> Any:
+def add_thesis_args(parser) -> None:
+    """Add the shared --thesis and --title/--no-title options to a vis/ script's ArgumentParser."""
+    parser.add_argument("--thesis", action="store_true",
+                        help="Figure for LaTeX: larger fonts, no figure title or run labels, and a .pdf next to the image.")
+    parser.add_argument("--title", action=argparse.BooleanOptionalAction, default=None,
+                        help="Keep or drop the figure title (default: keep, but drop with --thesis).")
+
+
+def import_pyplot(*, show: bool, thesis: bool = False, title: bool | None = None) -> Any:
     """Import pyplot with the shared style, after choosing a backend.
 
     Without `--show`, force the noninteractive `Agg` backend. With `--show`,
     keep the active backend; if pyplot is already on `Agg`, make a best-effort
     switch to a common interactive backend so repeated Spyder runs can still
-    display figures.
+    display figures. `thesis` and `title` are the options of `add_thesis_args`;
+    they hold until the next call.
     """
 
     if not show:
@@ -175,16 +201,74 @@ def import_pyplot(*, show: bool) -> Any:
             except Exception:
                 continue
 
-    plt.rcParams.update(STYLE)
+    _options.update(thesis=thesis, title=not thesis if title is None else title)
+    # Start from STYLE every time: rcParams survive between calls in Spyder.
+    plt.rcParams.update({"pdf.fonttype": matplotlib.rcParamsDefault["pdf.fonttype"], **STYLE,
+                         **(THESIS_STYLE if thesis else {})})
     return plt
 
 
-def finalize_figure(fig: Any, *, output_path: Path, show: bool, plt: Any) -> None:
-    """Save one figure, optionally show it, and then close it."""
+def _labelled_mantissas(low: float, high: float) -> tuple[int, ...]:
+    """Which of 1..9 (times powers of ten) to label on a log axis from `low` to `high`: about 3 labels."""
+    powers = 10.0 ** np.arange(np.floor(np.log10(low)), np.floor(np.log10(high)) + 1)
+    for mantissas in ((1, 3), (1, 2, 5), (1, 2, 3, 5), (1, 2, 3, 4, 6, 8)):
+        ticks = np.outer(powers, mantissas)
+        if np.count_nonzero((ticks >= low) & (ticks <= high)) >= 3:
+            return mantissas
+    return tuple(range(1, 10))
 
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path)
-    print(f"Saved {output_path}")
+
+def clean_log_ticks(ax: Any) -> None:
+    """Replace colliding labels such as 2x10^0 3x10^0 4x10^0 by a few short ones (2, 5) on log axes.
+
+    Matplotlib labels the minor ticks only when an axis holds fewer than two
+    powers of ten. Dropping them all would then leave at most one number on the
+    axis, so a few are kept. Axes with two or more powers of ten, and axes whose
+    labels a script set itself, are left alone.
+    """
+    for axis, scale in ((ax.xaxis, ax.get_xscale()), (ax.yaxis, ax.get_yscale())):
+        low, high = sorted(axis.get_view_interval())
+        if scale != "log" or low <= 0.0 or not isinstance(axis.get_minor_formatter(), LogFormatter):
+            continue
+        if np.floor(np.log10(high)) - np.ceil(np.log10(low)) >= 1:  # two powers of ten
+            continue
+
+        def label(value, _position, axis=axis):
+            if value <= 0.0:
+                return ""
+            exponent = int(np.floor(np.log10(value) + 1e-9))
+            mantissa = value / 10.0**exponent
+            wanted = _labelled_mantissas(*sorted(axis.get_view_interval()))
+            if not np.isclose(mantissa, wanted).any():
+                return ""
+            if -3 <= exponent <= 3:
+                return f"{value:g}"
+            return rf"${mantissa:.0f}\times10^{{{exponent}}}$"
+
+        axis.set_major_formatter(FuncFormatter(label))
+        axis.set_minor_formatter(FuncFormatter(label))
+
+
+def finalize_figure(fig: Any, *, output_path: Path, show: bool, plt: Any) -> None:
+    """Tidy the log ticks, save one figure, optionally show it, and then close it.
+
+    The title is dropped, and a .pdf saved as well, as asked for in `import_pyplot`.
+    """
+
+    for ax in fig.axes:
+        clean_log_ticks(ax)
+    if not _options["title"] and fig.get_suptitle():
+        print("Title, for the caption: " + " ".join(fig.get_suptitle().split()))
+        fig.suptitle("").set_in_layout(False)  # give its space back to the panels
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    outputs = [output_path]
+    if _options["thesis"] and output_path.suffix.lower() != ".pdf":
+        outputs.append(output_path.with_suffix(".pdf"))
+    for path in outputs:
+        fig.savefig(path)
+        print(f"Saved {path}")
     if show:
         plt.show()
     plt.close(fig)

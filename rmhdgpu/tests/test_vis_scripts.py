@@ -326,3 +326,38 @@ def test_plot_dissipation_split_takes_k_par_part_from_spectra_prl(tmp_path, caps
     _write_dissipation_run(tmp_path, '[dissipation]\nmode = "manual"\n' + fields)
     with pytest.raises(SystemExit, match="different dissipation coefficients"):
         plot_dissipation_split_main([str(tmp_path)])
+
+
+@pytest.mark.parametrize("script, filename, k_column", [
+    ("plot_spectra", "spectra.csv", "kperp"), ("plot_spectra_prl", "spectra_prl.csv", "kprl"),
+])
+def test_spectra_of_two_runs_share_axes_and_time_colours(tmp_path, monkeypatch, capsys, script, filename, k_column):
+    import importlib
+
+    module = importlib.import_module(f"vis.{script}")
+    runs = [tmp_path / "first", tmp_path / "second"]
+    # The second run is 100 times larger, ends later, and saved one more quantity.
+    for path, scale, tmax, names in zip(runs, (1.0, 100.0), (1, 2), (["z_plus"], ["z_plus", "drho"])):
+        path.mkdir()
+        rows = [f"{t},0,{name},{k},{scale * k ** -2.0}" for t in (0, tmax) for name in names for k in (1, 2, 4, 8)]
+        (path / filename).write_text("\n".join([f"time,step,quantity,{k_column},value", *rows]), encoding="utf-8")
+
+    def inspect(fig, *, output_path, show, plt):
+        first, second = fig.axes[:2]
+        assert [ax.get_title().split("/")[-1] for ax in (first, second)] == ["first", "second"]
+        for ax, scale in ((first, 1.0), (second, 100.0)):
+            np.testing.assert_allclose(ax.lines[0].get_ydata(), scale * np.array([1, 2, 4, 8]) ** -2.0)
+            assert ax.get_xscale() == ax.get_yscale() == "log"
+        assert first.get_ylim() == second.get_ylim() and first.get_ylim()[1] >= 100.0
+        assert first.get_xlim() == second.get_xlim()
+        # The same colour means the same time: t = 0 agrees, the two last times (1 and 2) differ.
+        assert first.lines[0].get_color() == second.lines[0].get_color()
+        assert first.lines[1].get_color() != second.lines[1].get_color()
+        plt.close(fig)
+
+    monkeypatch.setattr(module, "finalize_figure", inspect)
+    saved = module.main([str(path) for path in runs])
+    assert saved == [tmp_path / f"{filename[:-4]}_plots_compare" / "z_plus.png"]
+    assert "not compared: drho" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="first"):  # names the run that lacks it
+        module.main([*map(str, runs), "--quantities", "drho"])

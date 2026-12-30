@@ -33,7 +33,9 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, REFERENCE_LINE, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, LABELS, REFERENCE_LINE, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.run_quantities import (
     block_error, default_output_dir, describe_window, load_parameters, read_columns, resolve_run_dirs,
     time_window, write_summary_csv,
@@ -56,6 +58,7 @@ def main(argv=None):
     parser.add_argument("--floor", type=float, default=1e-5, help="Draw smaller ratios here, hollow (default 1e-5).")
     parser.add_argument("--output", type=Path, help="Image path (CSV goes next to it); default: energy_ordering.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     rows = []
@@ -92,7 +95,7 @@ def main(argv=None):
     if len(pressures) > len(MARKERS):
         raise SystemExit(f"Too many values of K_p0 for one figure: {len(pressures)}, at most {len(MARKERS)}.")
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, ax = plt.subplots(figsize=(8.5, 6))
     for name, (color, label) in RATIOS.items():
         for K_p0, marker in zip(pressures, MARKERS):

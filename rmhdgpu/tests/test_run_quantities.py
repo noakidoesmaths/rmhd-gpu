@@ -361,8 +361,8 @@ def test_read_z_profiles_selects_the_window(tmp_path):
 
 
 SINGLE_RUN_SCRIPTS = [
-    "budget", "buoyancy_mechanism", "chi_a", "chi_rhs", "dcf_acr_balance", "dcf_ccr_acr", "dissipation_split", "energy_budgets",
-    "energy_flux", "energy_reservoirs", "energy_terms", "flux_closure", "flux_spectra", "flux_time",
+    "budget", "buoyancy_mechanism", "chi_a", "chi_rhs", "closure_summary", "dcf_acr_balance", "dcf_ccr_acr", "dissipation_split", "energy_budgets",
+    "energy_flux", "energy_reservoirs", "energy_terms", "equilibrium_comparison", "flux_closure", "flux_decomposition", "flux_spectra", "flux_time",
     "forcing_modes", "fullfield", "heating_cancellation", "kpar0_energy", "kpar0_maps", "local_budget_signs", "net_heating", "scalars",
     "slaved_gradient_scan", "slaved_projection", "spectra", "spectra_prl", "spectra_states", "spectrum_2d",
     "stationarity", "z_profiles", "z_rms_terms", "zplus_heating",

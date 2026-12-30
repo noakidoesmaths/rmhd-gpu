@@ -18,12 +18,18 @@ shell has the same perpendicular sum, so
 parallel spectrum; the separate `alpha` shapes the perpendicular one, whose
 E(k_perp) slope is 3 - alpha.)
 
+Several runs are compared side by side: each figure has one column per run, with
+the same axes and the same time colours. By default it then draws every quantity
+that all the runs have saved.
+
 Reads `spectra_prl.csv` (long format: time, step, quantity, kprl, value) and
-writes RUN_DIRECTORY/spectra_prl_plots/<quantity>.png unless `--output-dir`
-is given.
+writes RUN_DIRECTORY/spectra_prl_plots/<quantity>.png, or for several runs
+spectra_prl_plots_compare/<quantity>.png in the folder holding them, unless
+`--output-dir` is given.
 
     python vis/plot_spectra_prl.py RUN_DIRECTORY
     python vis/plot_spectra_prl.py RUN_DIRECTORY --quantities z_plus --alpha-prl 2 --fit-range 1 8 --show
+    python vis/plot_spectra_prl.py RUN_1 RUN_2 --quantities z_plus drho
 """
 
 import argparse
@@ -35,18 +41,20 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
-from vis.plot_spectra import fit_slope, guide_line
-from vis.run_quantities import read_spectra_csv, run_directory
+from vis._matplotlib import LABELS, add_thesis_args, finalize_figure, import_pyplot, run_name
+from vis.plot_spectra import fit_slope, guide_line, load_spectra_runs
+from vis.run_quantities import default_output_dir
 
 OCCUPIED_FRACTION = 1.0e-12  # a shell "carries energy" above this fraction of the largest shell
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
+    parser.add_argument("paths", nargs="+",
+                        help="One run, or several to compare: run directories, or any file inside one; "
+                             "quoted wildcards are fine.")
     parser.add_argument("--quantities", nargs="+", metavar="QUANTITY",
-                        help="Quantities to plot (default: every quantity in the file).")
+                        help="Quantities to plot (default: every quantity in the file, or in all the files).")
     parser.add_argument("--linear", action="store_true", help="Linear x axis (keeps the k_par = 0 shell).")
     parser.add_argument("--alpha-prl", type=float,
                         help="Draw a guide E ~ k_par^(-alpha_prl) through the fitted snapshot.")
@@ -56,87 +64,95 @@ def main(argv=None):
                         help="k_par range of the fit (default: every positive shell).")
     parser.add_argument("--y-span-decades", type=float, default=7.0,
                         help="Show at most this many decades below the maximum (default 7; 0 for no limit).")
-    parser.add_argument("--output-dir", type=Path, help="Folder for the figures; default: RUNDIR/spectra_prl_plots.")
+    parser.add_argument("--output-dir", type=Path, help="Folder for the figures; default: RUNDIR/spectra_prl_plots,"
+                             " or spectra_prl_plots_compare next to several runs.")
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
-    run_dir = run_directory(args.run_dir)
-    output_dir = (args.output_dir or run_dir / "spectra_prl_plots").expanduser().resolve()
+    run_dirs, all_spectra, quantities = load_spectra_runs(args.paths, "spectra_prl.csv", "kprl", args.quantities)
+    comparing = len(run_dirs) > 1
+    default_output = default_output_dir(run_dirs) / ("spectra_prl_plots_compare" if comparing else "spectra_prl_plots")
+    output_dir = (args.output_dir or default_output).expanduser().resolve()
+    runs = [(f"{run_dir.name}: " if comparing else "", spectra) for run_dir, spectra in zip(run_dirs, all_spectra)]
 
-    try:
-        spectra = read_spectra_csv(run_dir / "spectra_prl.csv", k_column="kprl")
-    except ValueError as error:
-        raise SystemExit(str(error)) from None
-    quantities = args.quantities or sorted(spectra)
-    missing = [name for name in quantities if name not in spectra]
-    if missing:
-        raise SystemExit(f"Unknown spectra quantities requested: {missing}.")
-
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     from matplotlib.cm import ScalarMappable
     from matplotlib.colors import Normalize
 
-    # One time colour scale shared by every figure.
-    times = sorted({time for by_time in spectra.values() for time in by_time})
+    # One time colour scale shared by every run and figure.
+    times = sorted({time for spectra in all_spectra for by_time in spectra.values() for time in by_time})
     time_norm = Normalize(vmin=times[0], vmax=times[-1] if len(times) > 1 else times[0] + 1.0)
     cmap = plt.get_cmap()
 
     saved = []
     for quantity in quantities:
-        quantity_times = sorted(spectra[quantity])
-
-        # Which parallel shells carry energy at the earliest time.
-        kprl, values = spectra[quantity][quantity_times[0]]
-        if np.sum(values) > 0.0:
-            occupied = np.sort(kprl[values > OCCUPIED_FRACTION * np.max(values)])
-            print(f"{quantity}: t={quantity_times[0]:g} energy in parallel shells "
-                  f"k_par = [{', '.join(f'{k:g}' for k in occupied)}]")
-        else:
-            print(f"{quantity}: no energy at t={quantity_times[0]:g}.")
-
-        fig, ax = plt.subplots(figsize=(6.5, 4.8))
+        fig, axes = plt.subplots(1, len(runs), figsize=(6.5 if len(runs) == 1 else 5.6 * len(runs) + 0.9, 4.8),
+                                 squeeze=False, sharex=True, sharey=True)
+        axes = axes[0]
         ymax = 0.0
-        for time in quantity_times:
-            kprl, values = spectra[quantity][time]
-            shown = (values > 0.0) if args.linear else (values > 0.0) & (kprl > 0.0)
-            if np.any(shown):
-                ymax = max(ymax, float(np.max(values[shown])))
-            ax.plot(kprl[shown], values[shown], color=cmap(time_norm(time)))
+        for ax, (prefix, spectra) in zip(axes, runs):
+            quantity_times = sorted(spectra[quantity])
 
-        # Slope fit to one snapshot.
-        fit_time = quantity_times[0]
-        if args.fit_time is not None:
-            fit_time = min(quantity_times, key=lambda time: abs(time - args.fit_time))
-        fit_curve = spectra[quantity][fit_time]
-        fit = fit_slope(*fit_curve, fit_range=args.fit_range)
-        if fit is not None:
-            slope, stderr, k_fit, y_fit = fit
-            ax.plot(k_fit, y_fit, color="black", ls="--",
-                    label=rf"fit at t = {fit_time:.3g}: $s = {slope:.3f} \pm {stderr:.3f}$, "
-                          rf"$\alpha_\parallel = -s = {-slope:.2f}$")
-            fit_span = args.fit_range or (k_fit.min(), k_fit.max())
-            print(f"{quantity}: slope s={slope:.4f} +/- {stderr:.4f}, implied alpha_prl=-s={-slope:.4f} "
-                  f"(t={fit_time:g}, fit k_par in [{fit_span[0]:g}, {fit_span[1]:g}])")
-        else:
-            print(f"{quantity}: not enough points to fit a slope (t={fit_time:g}).")
+            # Which parallel shells carry energy at the earliest time.
+            kprl, values = spectra[quantity][quantity_times[0]]
+            if np.sum(values) > 0.0:
+                occupied = np.sort(kprl[values > OCCUPIED_FRACTION * np.max(values)])
+                print(f"{prefix}{quantity}: t={quantity_times[0]:g} energy in parallel shells "
+                      f"k_par = [{', '.join(f'{k:g}' for k in occupied)}]")
+            else:
+                print(f"{prefix}{quantity}: no energy at t={quantity_times[0]:g}.")
 
-        guide = None if args.alpha_prl is None else guide_line(*fit_curve, slope=-args.alpha_prl)
-        if guide is not None:
-            ax.plot(*guide, color="0.55", ls=":",
-                    label=rf"$k_\parallel^{{-\alpha_\parallel}}$, $\alpha_\parallel = {args.alpha_prl:g}$")
+            for time in quantity_times:
+                kprl, values = spectra[quantity][time]
+                shown = (values > 0.0) if args.linear else (values > 0.0) & (kprl > 0.0)
+                if np.any(shown):
+                    ymax = max(ymax, float(np.max(values[shown])))
+                ax.plot(kprl[shown], values[shown], color=cmap(time_norm(time)))
+
+            # Slope fit to one snapshot.
+            fit_time = quantity_times[0]
+            if args.fit_time is not None:
+                fit_time = min(quantity_times, key=lambda time: abs(time - args.fit_time))
+            fit_curve = spectra[quantity][fit_time]
+            fit = fit_slope(*fit_curve, fit_range=args.fit_range)
+            if fit is not None:
+                slope, stderr, k_fit, y_fit = fit
+                ax.plot(k_fit, y_fit, color="black", ls="--",
+                        label=rf"fit at t = {fit_time:.3g}: $s = {slope:.3f} \pm {stderr:.3f}$, "
+                              rf"$\alpha_\parallel = -s = {-slope:.2f}$")
+                fit_span = args.fit_range or (k_fit.min(), k_fit.max())
+                print(f"{prefix}{quantity}: slope s={slope:.4f} +/- {stderr:.4f}, implied alpha_prl=-s={-slope:.4f} "
+                      f"(t={fit_time:g}, fit k_par in [{fit_span[0]:g}, {fit_span[1]:g}])")
+            else:
+                print(f"{prefix}{quantity}: not enough points to fit a slope (t={fit_time:g}).")
+
+            guide = None if args.alpha_prl is None else guide_line(*fit_curve, slope=-args.alpha_prl)
+            if guide is not None:
+                ax.plot(*guide, color="0.55", ls=":",
+                        label=rf"$k_\parallel^{{-\alpha_\parallel}}$, $\alpha_\parallel = {args.alpha_prl:g}$")
+
+            if fit is not None or guide is not None:
+                ax.legend()
 
         if ymax > 0.0:  # a field that is zero everywhere cannot go on a log axis
-            ax.set_yscale("log")
+            axes[0].set_yscale("log")
             if args.y_span_decades > 0.0:
-                ax.set_ylim(ymax / 10.0 ** args.y_span_decades, ymax * 3.0)
+                axes[0].set_ylim(ymax / 10.0 ** args.y_span_decades, ymax * 3.0)
         if not args.linear:
-            ax.set_xscale("log")
-        if fit is not None or guide is not None:
-            ax.legend()
-        fig.colorbar(ScalarMappable(norm=time_norm, cmap=cmap), ax=ax, label="time")
-        ax.set(xlabel=r"$k_\parallel$", ylabel=r"$E(k_\parallel)$")
+            axes[0].set_xscale("log")
+        fig.colorbar(ScalarMappable(norm=time_norm, cmap=cmap), ax=axes, label="time")
+        for ax in axes:
+            ax.set_xlabel(r"$k_\parallel$")
+        axes[0].set_ylabel(r"$E(k_\parallel)$")
 
-        fig.suptitle(f"{run_name(run_dir)}: parallel spectrum of {LABELS.get(quantity, quantity)}")
+        title = f"parallel spectrum of {LABELS.get(quantity, quantity)}"
+        if comparing:
+            fig.suptitle(title[0].upper() + title[1:])
+            for ax, run_dir in zip(axes, run_dirs):  # each column is headed by its run
+                ax.set_title(run_name(run_dir))
+        else:
+            fig.suptitle(f"{run_name(run_dirs[0])}: {title}")
         output = output_dir / f"{quantity}.png"
         finalize_figure(fig, output_path=output, show=args.show, plt=plt)
         saved.append(output)

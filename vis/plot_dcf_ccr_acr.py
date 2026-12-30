@@ -64,7 +64,9 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, WINDOW_BAND, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, LABELS, WINDOW_BAND, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.run_quantities import (
     budget_rows, interval_mean, load_parameters, merged_interval_ends, merged_rate, read_columns,
     run_directory, write_summary_csv,
@@ -81,6 +83,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path,
                         help="Image path; default: RUN_DIRECTORY/dcf_ccr_acr.png. The CSV goes next to it.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
     if args.average < 1:
         parser.error("--average must be at least 1.")
@@ -133,7 +136,7 @@ def main(argv=None):
     write_summary_csv([{"channel": name, "window_mean": f"{value:.10e}", "t_start": t_start, "t_end": t_end}
                        for name, value in means.items()], output.with_suffix(".csv"))
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, (ax_dcf, ax_ccr, ax_acr) = plt.subplots(1, 3, figsize=(18, 5.5), sharex=True)
 
     # Each heating channel is thick. Dashed lines are not heating: the z- source in the

@@ -767,6 +767,74 @@ def default_output_dir(run_dirs):
     return Path(os.path.commonpath([Path(path).resolve().parent for path in run_dirs]))
 
 
+# ---------------------------------------------------------------------------
+# Horizontal axes and equilibria of a multi-run scan
+# ---------------------------------------------------------------------------
+
+# Every quantity a scan can be plotted against (--x), computed by `scan_values`.
+SCAN_LABELS = {
+    "chi_A": r"$\chi_A$ (of $z^+$)",
+    "K_rho0": r"$K_{\rho 0}$ (background density gradient)",
+    "K_b0": r"$K_{B0}$ (background magnetic gradient)",
+    "K_p0": r"$K_{p0}$ (background pressure gradient)",
+    "F_rho": r"$F_\rho$ (drive of $V_{\rho,x}$)",
+    "F_psi": r"$F_\psi = F_u + v_S^2 F_B/v_A^2$ (drive of $V_{\psi,x}$)",
+    "f_B": r"$f_B = v_A^2 K_{B0}/g$ (magnetic share of the support)",
+    "N2": r"$N^2$ (stable when positive)",
+    "Ws_over_Wplus": r"$W_s/W^+$",
+    "zminus_over_zplus": r"$z^-_{\rm rms}/z^+_{\rm rms}$",
+}
+SCAN_LOG_AXES = ("chi_A", "Ws_over_Wplus", "zminus_over_zplus")  # positive, and can span decades
+
+
+def magnetic_support(p):
+    """f_B = vA^2 K_b0 / g, the share of gravity balanced by the magnetic pressure gradient.
+
+    Force balance is g = vA^2 K_b0 + cs^2 K_p0/gamma, so f_B = 0 is pressure
+    supported and f_B = 1 magnetically supported. NaN without gravity.
+    """
+    return float(p.vA**2 * p.K_b0 / p.g) if p.g != 0.0 else np.nan
+
+
+def equilibrium_kind(p, tolerance=0.02):
+    """"pressure" (f_B = 0), "magnetic" (f_B = 1), "mixed" (any other f_B) or "no gravity"."""
+    f_b = magnetic_support(p)
+    if np.isnan(f_b):
+        return "no gravity"
+    if abs(f_b) <= tolerance:
+        return "pressure"
+    return "magnetic" if abs(f_b - 1.0) <= tolerance else "mixed"
+
+
+def scan_values(run, window):
+    """One value per run of every quantity in SCAN_LABELS. The last two are ratios of window means."""
+    p = run.p
+
+    def mean(values):
+        return float(np.mean(values[window]))
+
+    return {
+        "chi_A": mean(run.chi_a),
+        "K_rho0": float(p.K_rho0),
+        "K_b0": float(p.K_b0),
+        "K_p0": float(p.K_p0),
+        "F_rho": float(run.drives["drho"]),
+        "F_psi": float(run.f_psi),
+        "f_B": magnetic_support(p),
+        "N2": float(p.N_sq),
+        "Ws_over_Wplus": float(safe_divide(mean(column(run.columns, "w_s")), mean(column(run.columns, "w_plus")))),
+        "zminus_over_zplus": float(safe_divide(mean(run.z_minus), mean(run.z_plus))),
+    }
+
+
+def set_scan_xscale(ax, key, x):
+    """Logarithmic x axis for SCAN_LOG_AXES, unless a value is zero or negligible (W_s of an isentropic run)."""
+    x = np.asarray(x, dtype=float)
+    x = x[np.isfinite(x)]
+    if key in SCAN_LOG_AXES and x.size and x.min() > 1e-6 * x.max():
+        ax.set_xscale("log")
+
+
 def write_summary_csv(rows, path):
     """Save a list of dicts (one per run or point) as a CSV."""
     path = Path(path)

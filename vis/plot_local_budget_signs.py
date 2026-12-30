@@ -40,7 +40,7 @@ import numpy as np
 from matplotlib.lines import Line2D
 
 from rmhdgpu.diagnostics.z_profiles import Z_PROFILE_LOCAL_BUDGETS
-from vis._matplotlib import COLORS, LABELS, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import COLORS, LABELS, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import load_parameters, read_z_profiles, run_directory, saved_alfven_speed
 
 # w_p is left out by default: its local budget is exactly w_par_b's divided by chi.
@@ -61,6 +61,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path,
                         help="Folder for the figures and CSVs; default: RUN_DIRECTORY/local_budget_signs.")
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -81,7 +82,7 @@ def main(argv=None):
         raise SystemExit("Need at least two saved profiles in the time window.")
 
     energies = list(Z_PROFILE_LOCAL_BUDGETS) if "all" in args.energy else args.energy
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     outputs = []
     for energy in energies:
         # This energy's local terms.

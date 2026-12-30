@@ -37,7 +37,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import LABELS, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import run_directory
 
 
@@ -77,6 +77,7 @@ def main(argv=None):
     parser.add_argument("--decades", type=float, default=6.0, help="Colour range of panel 1 below its maximum (default 6).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/spectrum_2d_<quantity>.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -112,7 +113,7 @@ def main(argv=None):
     fraction = spectrum / safe_total[:, None]
     rms_kprl = np.sqrt((fraction * kprl**2).sum(axis=1))
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, (ax_raw, ax_cond) = plt.subplots(1, 2, figsize=(12, 5))
 
     # Panel 1: log10 E(k_perp, k_par), clipped `--decades` below the maximum.

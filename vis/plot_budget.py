@@ -33,7 +33,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import COLORS, LABELS, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import read_columns, run_directory
 
 
@@ -46,6 +46,7 @@ def main(argv=None):
                         help="Draw acr_B, acr_g and acr_th separately instead of their sum, stratification.")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/<quantity>_budget.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -82,7 +83,7 @@ def main(argv=None):
     else:
         drawn = {term: columns[prefix + term] for term in terms}
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, (ax_q, ax_terms) = plt.subplots(2, 1, figsize=(9, 7), sharex=True)
     quantity_label = LABELS.get(quantity, quantity.replace("_", " "))
 

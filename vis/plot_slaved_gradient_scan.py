@@ -38,7 +38,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, REFERENCE_LINE, finalize_figure, import_pyplot
+from vis._matplotlib import COLORS, LABELS, REFERENCE_LINE, add_thesis_args, finalize_figure, import_pyplot
 from vis.run_quantities import (
     AMPLITUDE_LABELS, DEFAULT_LPERP_MODE, FIELDS, LPERP_LABELS, add_lperp_arg,
     default_output_dir, load_run, resolve_run_dirs, run_window, write_summary_csv,
@@ -130,6 +130,7 @@ def main(argv=None):
                         help="Base image path; each figure adds _<field> to its name and the CSV takes its "
                              ".csv suffix. Default: slaved_gradient_scan.png in the folder holding the runs.")
     parser.add_argument("--show", action="store_true", help="Show each figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     window_args = dict(tmin=args.tmin, tmax=args.tmax, tail_fraction=args.tail_fraction, lperp_mode=args.lperp_mode)
@@ -148,7 +149,7 @@ def main(argv=None):
     starts = [point["t_start"] for point in points]
     window_text = f"mean over t >= {starts[0]:g}" if min(starts) == max(starts) else "mean over a window chosen per run"
     scanned = f" (scanned {args.parameter})" if args.parameter else ""
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     outputs = []
 
     # One figure per field: measured (filled circles, solid fit) and slaved estimate

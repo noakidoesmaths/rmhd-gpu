@@ -47,7 +47,9 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, WINDOW_BAND, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, WINDOW_BAND, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.run_quantities import (
     LPERP_LABELS, LPERP_PLAIN_LABELS, add_eta_arg, add_lperp_arg, budget_rows, interval_mean, load_run,
     read_resolved_config, run_directory, time_window,
@@ -156,6 +158,7 @@ def main(argv=None):
     add_eta_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/zplus_heating.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -204,7 +207,7 @@ def main(argv=None):
         print(f"  CCR with the measured z- instead, W+ z-_rms / l_perp: {np.nanmean(from_z_minus):.4g}")
     check_ccr_reading(run_dir, read_resolved_config(run_dir), t_start, t_end)
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, axes = plt.subplots(1, 2, figsize=(12.0, 4.8))
     for ax, name, measured, estimate, ratio, color, measured_label, estimate_label in (
         (axes[0], "DCF", run.q_dcf, run.q_dcf_predicted, dcf_ratio, COLORS["buoyancy"],

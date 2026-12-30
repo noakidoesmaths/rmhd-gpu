@@ -33,7 +33,7 @@ from pathlib import Path
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import COLORS, LABELS, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis._snapshots import sector_columns_from_snapshots
 from vis.run_quantities import read_columns, run_directory, safe_divide
 
@@ -52,6 +52,7 @@ def main(argv=None):
                         help="For runs without the CSV columns: use every Nth snapshot (default: all).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/<axis>0_energy.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -80,7 +81,7 @@ def main(argv=None):
     not_zero = sum(columns[f"E_{axis}n0_{field}"] for field in kept)
     total = at_zero + not_zero
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, (ax_total, ax_share) = plt.subplots(1, 2, figsize=(12.5, 5))
 
     # Left: share of the total energy at k != 0 and at k = 0.

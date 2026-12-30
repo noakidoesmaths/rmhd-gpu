@@ -49,7 +49,7 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from vis._matplotlib import (
-    COLORS, REFERENCE_LINE, WINDOW_BAND, ZERO_LINE, finalize_figure, import_pyplot, run_name,
+    COLORS, REFERENCE_LINE, WINDOW_BAND, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name,
 )
 from vis.run_quantities import (
     block_error, budget_rows, default_output_dir, describe_window, elsasser_rms, interval_mean, load_parameters,
@@ -72,14 +72,16 @@ Q_CCR_LABEL = r"$Q_{\rm CCR} = -D^+$"
 Q_DCF_ACR_LABEL = r"$Q_{\rm DCF} + Q_{\rm ACR}$"
 
 
-def load_net_heating(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4, n_blocks=5):
+def load_net_heating(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4, n_blocks=5, columns=None):
     """The net heating of one run: (time series by name, window means by name).
 
     The series are the interval-averaged rates of every saved row; the means
-    are what is written to the summary CSV.
+    are what is written to the summary CSV. Pass the `columns` of an already
+    loaded run (`load_run(...).columns`) to avoid reading a large CSV twice.
     """
     csv_path = run_dir / "scalar_diagnostics.csv"
-    columns = read_columns(csv_path)
+    if columns is None:
+        columns = read_columns(csv_path)
     missing = [name for name in REQUIRED_COLUMNS if name not in columns]
     if missing:
         raise ValueError(f"{csv_path} is missing {', '.join(missing)}.")
@@ -164,9 +166,10 @@ def main(argv=None):
     parser.add_argument("--average", type=int, default=1, metavar="N",
                         help="Merge every N output intervals in the `time` panel (default 1).")
     parser.add_argument("--blocks", type=int, default=5, help="Blocks for error bars; default 5 (0 for none).")
-    parser.add_argument("--no-labels", action="store_true", help="Omit run labels on the `rates` panel.")
+    parser.add_argument("--no-labels", "--no-point-labels", action="store_true", help="Omit run labels on the `rates` panel.")
     parser.add_argument("--output", type=Path, help="Image path (CSV goes next to it); default: net_heating.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
     if args.average < 1:
         parser.error("--average must be at least 1.")
@@ -207,7 +210,7 @@ def main(argv=None):
                         else r"$D_{\rm tot} - Y_{\rm th}$")
     labels = run_labels(run_dirs)
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, axes = plt.subplots(1, len(panels), figsize=(7.4 if len(panels) == 1 else 6.6 * len(panels), 5.2),
                              squeeze=False)
     for ax, panel in zip(axes.flat, panels):
@@ -250,7 +253,7 @@ def main(argv=None):
                 errors = np.array([row[name + "_err"] for row in means])
                 ax.errorbar(x, values, yerr=errors if np.isfinite(errors).any() else None, ls="none",
                             marker=marker, ms=size, color=color, capsize=3, label=label)
-            if not args.no_labels:
+            if not (args.no_labels or args.thesis):
                 for x_value, y_value, label in zip(x, shown[0], labels):
                     if np.isfinite(x_value) and np.isfinite(y_value):
                         ax.annotate(label, (x_value, y_value), textcoords="offset points", xytext=(4, 4),

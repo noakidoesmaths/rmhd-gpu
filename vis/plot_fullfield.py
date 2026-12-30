@@ -24,7 +24,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import LABELS, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import run_directory
 
 AXES = {"x": 0, "y": 1, "z": 2}
@@ -112,6 +112,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path,
                         help="Folder for the figures; default: RUN_DIRECTORY/fullfield_<field>_<slice-dir>.")
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir, snapshots = find_snapshots(args.run_dir, args.indices)
@@ -124,7 +125,7 @@ def main(argv=None):
     vmax = max(float(np.max(np.abs(data))) for *_, data in frames) or 1.0
     field_label = LABELS.get(args.field, args.field)
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     saved = []
     for number, time, step, data in frames:
         fig, ax = plt.subplots(figsize=(6.0, 5.0))

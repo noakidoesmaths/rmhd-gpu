@@ -18,6 +18,11 @@ with F_psi = F_u + (vS^2/vA^2) F_B. --panels picks the panels, left to right
     r_rho_u: mean of signed V_rho_x / (drho_rms u_x_rms), on a linear axis
     T_rho:  density lifetime in eddy times l_perp/z+_rms                estimate: 1 (dashed line)
     drho:   rms(delta rho/rho_0)                                        no estimate
+    V_rho_over_eta: mean(V_rho_x) / mean(eta_turb)                      estimate: F_rho per run (hollow squares)
+    V_psi_over_eta: mean(V_psi_x) / mean(eta_turb)                      estimate: F_psi per run (hollow squares)
+
+The last two do not divide by the drive, so they stay finite where F_rho or F_psi
+passes through zero and show on a linear axis whether the flux reverses with it.
 
 T_rho is how long a density fluctuation survives. The gradient produces density
 variance <drho^2>/2 at the rate V_rho_x F_rho, so in a steady state (neglecting
@@ -43,9 +48,10 @@ measured z+_x: rms(z+_x)^2 becomes z+_rms^2/2 in the V_rho, V_psi and V_rho_A
 panels, and the V_psi estimate is 1/4. The amplitude and lifetime panels do not
 contain eta_turb and stay the same.
 
---x K_rho0 plots against the background density gradient instead of chi_A
-(for a gradient scan at fixed forcing, where chi_A barely changes). Error bars
-are block-averaged standard errors over the window (--blocks blocks).
+--x plots against a background parameter instead of chi_A (for a scan at fixed
+forcing, where chi_A barely changes): K_rho0, K_b0, K_p0, the drives F_rho and
+F_psi, the magnetic share of the support f_B = vA^2 K_b0/g (undefined without
+gravity), or any other axis of vis/run_quantities.SCAN_LABELS. Error bars are block-averaged standard errors over the window (--blocks blocks).
 
 The window is the last --tail-fraction of each run (0.4 by default), or
 [--tmin, --tmax]. The window means, including the dimensional ones, are printed
@@ -55,6 +61,7 @@ Reads scalar_diagnostics.csv and input_copy.input of each run.
 
     python vis/plot_flux_closure.py "examples/rho_Kp0_grad_3.0/energy_*" --tmin 36 --tmax 60
     python vis/plot_flux_closure.py RUN_1 RUN_2 --panels V_rho V_psi drho --show
+    python vis/plot_flux_closure.py RUN_1 RUN_2 --x F_rho --panels V_rho_over_eta V_psi_over_eta --show
 """
 
 import argparse
@@ -66,15 +73,17 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, REFERENCE_LINE, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, REFERENCE_LINE, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.run_quantities import (
-    DEFAULT_ETA_MODE, DEFAULT_LPERP_MODE, ETA_LABELS, KPERP_LABELS, LPERP_LABELS, add_eta_arg, add_lperp_arg,
-    block_error, default_output_dir, describe_window, load_run, resolve_run_dirs, run_labels, run_window,
-    safe_divide, write_summary_csv,
+    DEFAULT_ETA_MODE, DEFAULT_LPERP_MODE, ETA_LABELS, KPERP_LABELS, LPERP_LABELS, SCAN_LABELS, add_eta_arg,
+    add_lperp_arg, block_error, default_output_dir, describe_window, load_run, resolve_run_dirs, run_labels,
+    run_window, safe_divide, scan_values, set_scan_xscale, write_summary_csv,
 )
 
 DEFAULT_PANELS = ("V_rho", "V_psi", "V_rho_A", "A_rho", "r_rho_u", "A_rho_over_chi_A", "T_rho")
-PANELS = DEFAULT_PANELS + ("drho",)
+PANELS = DEFAULT_PANELS + ("drho", "V_rho_over_eta", "V_psi_over_eta")
 ISOTROPIC_CLOSURE = 0.25  # z+_x^2 / (2 z+^2) with z+_x^2 = z+^2/2
 
 
@@ -127,6 +136,12 @@ def read_run(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4, n_blocks=5, lp
         "eta_turb": mean(run.eta_turb),
         "drho_rms": mean(run.measured["drho"]),
     }
+    point.update(scan_values(run, window))  # every --x axis
+    # Without the drive in the denominator: finite, and signed, where F_rho or F_psi crosses zero.
+    for key, flux in (("V_rho_over_eta", run.v_rho_x), ("V_psi_over_eta", run.v_psi_x)):
+        point[key] = mean(flux) / point["eta_turb"] if point["eta_turb"] > 0.0 else np.nan
+        point[key + "_err"] = block_error(flux[window], n_blocks, run.eta_turb[window])
+
     # F_rho may be negative, so the signed denominator is kept (safe_divide would
     # blank it: it is meant for positive rms quantities).
     normalization = point["V_rho_normalization"]
@@ -198,21 +213,22 @@ def main(argv=None):
     parser.add_argument("paths", nargs="+", help="Run directories, or any file inside one; quoted wildcards are fine.")
     parser.add_argument("--panels", nargs="+", choices=PANELS, default=DEFAULT_PANELS,
                         help="Panels in display order. Default: " + " ".join(DEFAULT_PANELS))
-    parser.add_argument("--x", dest="x_key", choices=("chi_A", "K_rho0"), default="chi_A",
-                        help="Horizontal axis: chi_A (default) or K_rho0 for a gradient scan.")
+    parser.add_argument("--x", dest="x_key", choices=tuple(SCAN_LABELS), default="chi_A",
+                        help="Horizontal axis: chi_A (default), a background gradient, a drive, f_B, ...")
     parser.add_argument("--tmin", type=float, help="Start of the averaging window (default: last 40%% of each run).")
     parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--tail-fraction", type=float, default=0.4,
                         help="Without --tmin, average this final fraction of each run (default 0.4).")
     parser.add_argument("--blocks", type=int, default=5,
                         help="Blocks for the error bars on the window means; default 5 (0 for none).")
-    parser.add_argument("--no-labels", action="store_true", help="Do not label points with their run.")
+    parser.add_argument("--no-labels", "--no-point-labels", action="store_true", help="Do not label points with their run.")
     add_lperp_arg(parser)
     add_eta_arg(parser)
     parser.add_argument("--output", type=Path,
                         help="Image path (the CSV goes next to it); default: flux_closure.png in the run "
                              "directory, or in the folder holding the runs.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     try:
@@ -242,7 +258,7 @@ def main(argv=None):
     point_labels = run_labels(run_dirs)
     x = np.array([pt[args.x_key] for pt in points])
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     isotropic = args.eta_mode == "isotropic"
     z_x_squared = r"(z^+_{\rm rms})^2/2" if isotropic else r"(z^+_{x,\rm rms})^2"
     panels = list(dict.fromkeys(args.panels))  # drop repeats, keep the order given
@@ -254,7 +270,9 @@ def main(argv=None):
     if args.x_key == "chi_A":
         xlabel = rf"$\chi_A = z^+_{{\rm rms}}\,{KPERP_LABELS[args.lperp_mode]}/(v_A\langle k_\parallel\rangle)$"
     else:
-        xlabel = r"$K_{\rho 0}$ (background density gradient)"
+        xlabel = SCAN_LABELS[args.x_key]
+        if not np.isfinite(x).all():
+            print(f"{np.sum(~np.isfinite(x))} run(s) not drawn: {args.x_key} is undefined for them.")
     for ax, panel in zip(axes.flat, panels):
         # The column of the summary CSV each panel shows, its title and its y label.
         if panel == "V_rho":
@@ -282,6 +300,12 @@ def main(argv=None):
         elif panel == "r_rho_u":
             key, title = panel, "Density–velocity correlation"
             ylabel = r"$\langle V_{\rho,x}/[\mathrm{rms}(\delta\rho/\rho_0)\,u_{x,\rm rms}]\rangle_t$"
+        elif panel == "V_rho_over_eta":
+            key, title = panel, r"Density flux over $\eta_{\rm turb}$"
+            ylabel = r"$\langle V_{\rho,x}\rangle_t\,/\,\langle\eta_{\rm turb}\rangle_t$"
+        elif panel == "V_psi_over_eta":
+            key, title = panel, r"Magnetic flux over $\eta_{\rm turb}$"
+            ylabel = r"$\langle V_{\psi,x}\rangle_t\,/\,\langle\eta_{\rm turb}\rangle_t$"
         else:
             key, title = "drho_rms", "Density fluctuation"
             ylabel = r"rms$(\delta\rho/\rho_0)$"
@@ -291,7 +315,7 @@ def main(argv=None):
 
         # Measured: filled circles, blue for the density panels and black for V_psi, as in
         # vis/plot_flux_time.py. Estimate: dashed line or hollow squares, same colour.
-        color = COLORS["total"] if panel == "V_psi" else COLORS["drho"]
+        color = COLORS["total"] if panel.startswith("V_psi") else COLORS["drho"]
         ax.errorbar(x, values, yerr=errors if np.isfinite(errors).any() else None, ls="none", marker="o",
                     color=color, capsize=3, label="measured")
         if panel == "V_rho":
@@ -305,16 +329,22 @@ def main(argv=None):
                     label="estimate: 1/4" if isotropic else r"estimate $(z^+_x)^2/(2 (z^+_{\rm rms})^2)$")
             if not isotropic:
                 ax.axhline(ISOTROPIC_CLOSURE, **REFERENCE_LINE, label="isotropic: 1/4")
+        if panel in ("V_rho_over_eta", "V_psi_over_eta"):
+            drive, symbol = ("F_rho", r"F_\rho") if panel == "V_rho_over_eta" else ("F_psi", r"F_\psi")
+            ax.plot(x, [pt[drive] for pt in points], ls="none", marker="s", ms=8, mfc="none", mec=color,
+                    label=f"estimate: ${symbol}$")
         if args.x_key == "chi_A":
             ax.axvline(1.0, **REFERENCE_LINE)  # the closure assumes chi_A >~ 1
-        if not args.no_labels:
+        if not (args.no_labels or args.thesis):
             for x_value, y_value, label in zip(x, values, point_labels):
                 if np.isfinite(y_value):
                     ax.annotate(label, (x_value, y_value), textcoords="offset points", xytext=(4, 4),
                                 fontsize="x-small", color="0.3")
 
-        if np.all(x > 0):
+        if args.x_key == "K_rho0" and np.all(x > 0):
             ax.set_xscale("log")
+        else:
+            set_scan_xscale(ax, args.x_key, x)
         # symlog only when something is negative; otherwise plain log is cleaner.
         finite = np.array([value for value in shown if np.isfinite(value)])
         if not finite.size:
@@ -322,6 +352,8 @@ def main(argv=None):
         if panel == "r_rho_u":
             ax.axhline(0.0, **ZERO_LINE)
             ax.set_ylim(-1.05, 1.05)
+        elif panel in ("V_rho_over_eta", "V_psi_over_eta"):
+            ax.axhline(0.0, **ZERO_LINE)  # linear, so a reversal is a plain zero crossing
         elif np.any(finite <= 0.0):
             nonzero = np.abs(finite[finite != 0.0])
             ax.set_yscale("symlog", linthresh=10 ** np.floor(np.log10(nonzero.min())) if nonzero.size else 1e-3)

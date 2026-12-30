@@ -27,7 +27,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import LABELS, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import read_z_profiles, run_directory, saved_alfven_speed
 
 DEFAULT_QUANTITIES = ("w_plus", "w_minus", "w_plus_buoyancy", "w_par_u", "w_par_b", "slow_flux")
@@ -47,6 +47,7 @@ def main(argv=None):
     parser.add_argument("--subtract-mean", action="store_true", help="Plot each profile minus its z-average.")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/z_profiles.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -63,7 +64,7 @@ def main(argv=None):
     vA = args.vA if args.vA is not None else saved_alfven_speed(run_dir)
     Lz = z[1] - z[0] + z[-1] if z.size > 1 else 1.0  # box length: the grid is z = 0, dz, ..., Lz - dz
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     ncols = min(3, len(args.quantities))
     nrows = -(-len(args.quantities) // ncols)
     fig, axes = plt.subplots(nrows, ncols, figsize=(5.2 * ncols, 4.2 * nrows), squeeze=False)

@@ -51,7 +51,9 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, WINDOW_BAND, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, LABELS, WINDOW_BAND, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.run_quantities import read_columns, read_resolved_config, read_spectra_csv, run_directory, time_window
 
 ELSASSER = ("z_plus", "z_minus")  # repeat u_perp + b_perp, so left out of the total
@@ -67,6 +69,7 @@ def main(argv=None):
     parser.add_argument("--tmax", type=float, help="End of the averaging window (default: end of the run).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/dissipation_split.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -149,7 +152,7 @@ def main(argv=None):
         print(f"Estimate with nu_par = {args.nu_par:.3g}: eps_par = {np.mean(eps_par_trial[window]):.4g} "
               f"({100 * np.mean(eps_par_trial[window]) / np.mean((eps_perp + eps_par_trial)[window]):.3g}% of the total).")
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, (ax_rate, ax_share, ax_spectrum) = plt.subplots(1, 3, figsize=(17, 5))
 
     # Panel 1: the two parts of the dissipation against time.

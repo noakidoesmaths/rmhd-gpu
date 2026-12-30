@@ -20,7 +20,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import finalize_figure, import_pyplot, run_name
+from vis._matplotlib import add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import run_directory
 from vis._snapshots import energy_densities, load_grid
 
@@ -61,13 +61,14 @@ def main(argv=None):
     parser.add_argument("--index", type=int, default=-1, help="Which snapshot, counted from 0 (default: the last).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/kpar0_maps.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
     output = (args.output or run_dir / "kpar0_maps.png").expanduser().resolve()
     time, kx, ky, kpar0_map, waves_map = kxky_energy_maps(run_dir, args.index)
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     from matplotlib.colors import LogNorm
 
     # One log colour scale for both maps, so they can be compared directly.

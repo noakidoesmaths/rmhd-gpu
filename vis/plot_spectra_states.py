@@ -47,7 +47,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import LABELS, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import LABELS, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.plot_spectra import guide_line
 from vis.run_quantities import read_spectra_csv, run_directory
 
@@ -69,6 +69,7 @@ def main(argv=None):
                         help="Show at most this many decades below the maximum (default 7; 0 for no limit).")
     parser.add_argument("--output-dir", type=Path, help="Folder for the figures; default: RUNDIR/spectra_states_plots.")
     parser.add_argument("--show", action="store_true", help="Show the figures after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -83,7 +84,7 @@ def main(argv=None):
     if missing:
         raise SystemExit(f"Unknown spectra quantities requested: {missing}.")
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     from matplotlib.cm import ScalarMappable
     from matplotlib.colors import Normalize
 

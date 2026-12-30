@@ -28,7 +28,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import COLORS, LABELS, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import RESERVOIRS, read_columns, run_directory, safe_divide
 
 
@@ -37,6 +37,7 @@ def main(argv=None):
     parser.add_argument("run_dir", type=Path, help="Run directory, or any file inside it.")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/energy_reservoirs.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -53,7 +54,7 @@ def main(argv=None):
     time = columns["time"]
     total = sum(columns[name] for name in RESERVOIRS)
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, (ax_energy, ax_share) = plt.subplots(1, 2, figsize=(13, 5))
 
     # Left: every reservoir, plus total_energy as a check that they add up.

@@ -63,7 +63,9 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, REFERENCE_LINE, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, LABELS, REFERENCE_LINE, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.run_quantities import (
     budget_rates, budget_rows, describe_window, read_columns, run_directory, time_window, write_summary_csv,
 )
@@ -77,6 +79,7 @@ def main(argv=None):
     parser.add_argument("--blocks", type=int, default=5, help="Blocks for the error bands (default 5, at least 2).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/energy_flux.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
     if args.blocks < 2:
         parser.error("--blocks must be at least 2.")
@@ -173,7 +176,7 @@ def main(argv=None):
     # Not output.with_suffix(".csv"): by default that would overwrite the input energy_flux.csv.
     write_summary_csv(summary, output.with_name(f"{output.stem}_summary.csv"))
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, (ax_flux, ax_budget) = plt.subplots(1, 2, figsize=(14, 5.5))
 
     for name, (mean, error) in flux.items():

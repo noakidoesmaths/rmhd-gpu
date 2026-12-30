@@ -36,7 +36,7 @@ if __package__ in {None, ""}:
 import numpy as np
 from matplotlib.colors import LogNorm
 
-from vis._matplotlib import REFERENCE_LINE, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import REFERENCE_LINE, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import (
     add_eta_arg, add_lperp_arg, block_error, default_output_dir, describe_window, load_run, resolve_run_dirs,
     run_window, write_summary_csv,
@@ -62,6 +62,7 @@ def main(argv=None):
     add_eta_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path (CSV goes next to it); default: closure_breakdown.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     rows = []
@@ -95,7 +96,7 @@ def main(argv=None):
     output = (args.output or default_output_dir(run_dirs) / "closure_breakdown.png").expanduser().resolve()
     write_summary_csv(rows, output.with_suffix(".csv"))
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, axes = plt.subplots(1, 3, figsize=(17, 6.0), sharex=True)
     x, k_rho0, chi_a = (np.array([row[name] for row in rows]) for name in ("Ws_over_Wplus", "K_rho0", "chi_A"))
     below, x = x < args.floor, np.maximum(x, args.floor)

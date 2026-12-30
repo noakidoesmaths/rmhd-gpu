@@ -22,7 +22,7 @@ from pathlib import Path
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vis._matplotlib import REFERENCE_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import REFERENCE_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import (
     KPERP_LABELS, LPERP_LABELS, add_lperp_arg, default_output_dir, elsasser_rms, read_columns, resolve_lperp,
     resolve_run_dirs, run_labels, turbulence_strength,
@@ -39,6 +39,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path,
                         help="Image path; default: chi_a.png in the run directory, or in the folder holding the runs.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     try:
@@ -47,7 +48,7 @@ def main(argv=None):
         raise SystemExit(str(error)) from None
     output = (args.output or default_output_dir(run_dirs) / "chi_a.png").expanduser().resolve()
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, axes = plt.subplots(2, 2, figsize=(11 if len(run_dirs) == 1 else 15, 7), sharex=True)
     ax_chi, ax_z, ax_kperp, ax_kprl = axes.flat
 

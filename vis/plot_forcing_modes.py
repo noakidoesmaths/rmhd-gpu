@@ -36,7 +36,9 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, REFERENCE_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, LABELS, REFERENCE_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.run_quantities import run_directory
 
 REQUIRED = ("time", "modal_max_mean", "mode_count", "shell_fraction", "k_f")
@@ -150,6 +152,7 @@ def main(argv=None):
     parser.add_argument("--tmax", type=float, help="Last event time to include (default: end of the run).")
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/forcing_modes.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -201,7 +204,7 @@ def main(argv=None):
     if not shell_summary and not lowk_summary:
         print("  (modal_max_nx/ny/nz not present in this run; re-run to record exact winning mode indices)")
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     n_panels = 3 if map_summary else 2
     fig, axes = plt.subplots(1, n_panels, figsize=(5.8 * n_panels, 4.8))
     branch_color, branch_label = COLORS[f"z_{branch}"], LABELS[f"z_{branch}"]

@@ -44,7 +44,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, LABELS, ZERO_LINE, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import COLORS, LABELS, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import (
     RESERVOIRS, budget_rates, budget_rows, read_columns, run_directory, write_summary_csv,
 )
@@ -61,6 +61,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path,
                         help="Image path; default: RUN_DIRECTORY/energy_terms.png. The CSV goes next to it.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -79,7 +80,7 @@ def main(argv=None):
     blocks = [block for block in np.array_split(rows, min(max(args.blocks, 1), rows.size)) if block.size]
     t_start, t_end = time[rows[0] - 1], time[rows[-1]]
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, axes = plt.subplots(2, 3, figsize=(17, 9.5))
     table = []  # one row per (reservoir, term), written to the CSV
 

@@ -36,7 +36,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, ZERO_LINE, finalize_figure, import_pyplot
+from vis._matplotlib import COLORS, ZERO_LINE, add_thesis_args, finalize_figure, import_pyplot
 from vis.plot_buoyancy_reversal import load_budget, reversal_bracket
 from vis.run_quantities import (
     DEFAULT_ETA_MODE, DEFAULT_LPERP_MODE, default_output_dir, describe_window, resolve_run_dirs, write_summary_csv,
@@ -68,6 +68,7 @@ def main(argv=None):
     parser.add_argument("--blocks", type=int, default=5, help="Blocks for error bars; default 5 (0 for none).")
     parser.add_argument("--output", type=Path, help="Image path (CSV goes next to it); default: forcing_reversal.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     try:
@@ -90,7 +91,7 @@ def main(argv=None):
               + ("  UNSTEADY" if row["unsteady"] else ""))
     write_summary_csv(rows, output.with_suffix(".csv"))
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, ax = plt.subplots(figsize=(9, 6))
     x = np.array([row[args.x_key] for row in rows])
     for term, (label, color, marker) in TERMS.items():
@@ -109,7 +110,7 @@ def main(argv=None):
                    label=f"{term} changes sign in here")
     for row in rows:
         ax.annotate(str(row["regime"] or "?"), (row[args.x_key], 1.0), xycoords=("data", "axes fraction"),
-                    xytext=(0, -12), textcoords="offset points", ha="center", fontsize=10)
+                    xytext=(0, -12), textcoords="offset points", ha="center", fontsize="medium")
     unsteady = [row for row in rows if row["unsteady"]]
     if unsteady:
         ax.plot([row[args.x_key] for row in unsteady], [row["forcing"] for row in unsteady], ls="none", marker="x",

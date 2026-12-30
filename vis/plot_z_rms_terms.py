@@ -42,7 +42,9 @@ if __package__ in {None, ""}:
 import numpy as np
 
 from rmhdgpu.diagnostics.z_profiles import Z_PROFILE_LOCAL_BUDGETS
-from vis._matplotlib import COLORS, LABELS, WINDOW_BAND, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import (
+    COLORS, LABELS, WINDOW_BAND, add_thesis_args, finalize_figure, import_pyplot, run_name,
+)
 from vis.run_quantities import read_z_profiles, run_directory, saved_alfven_speed, write_summary_csv
 
 SLOW_LABEL = r"$W_\parallel^u + W_\parallel^B + W^p$"  # the older runs' combined slow-mode budget
@@ -58,6 +60,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path,
                         help="Image path; default: RUN_DIRECTORY/z_rms_terms.png. The CSV goes next to it.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -108,7 +111,7 @@ def main(argv=None):
     def rms(values):
         return float(np.sqrt(np.mean(values[window] ** 2)))
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     ncols = 3
     nrows = -(-len(budgets) // ncols)
     fig, axes = plt.subplots(nrows, ncols, figsize=(19, 4.8 * nrows), squeeze=False)

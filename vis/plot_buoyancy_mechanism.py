@@ -38,7 +38,7 @@ if __package__ in {None, ""}:
 
 import numpy as np
 
-from vis._matplotlib import COLORS, WINDOW_BAND, finalize_figure, import_pyplot, run_name
+from vis._matplotlib import COLORS, WINDOW_BAND, add_thesis_args, finalize_figure, import_pyplot, run_name
 from vis.run_quantities import (
     LPERP_LABELS, add_lperp_arg, budget_rows, column, elsasser_rms, interval_mean, load_parameters,
     read_columns, resolve_lperp, run_directory, safe_divide, time_window,
@@ -54,6 +54,7 @@ def main(argv=None):
     add_lperp_arg(parser)
     parser.add_argument("--output", type=Path, help="Image path; default: RUN_DIRECTORY/buoyancy_mechanism.png.")
     parser.add_argument("--show", action="store_true", help="Show the figure after saving (e.g. in Spyder).")
+    add_thesis_args(parser)
     args = parser.parse_args(argv)
 
     run_dir = run_directory(args.run_dir)
@@ -97,7 +98,7 @@ def main(argv=None):
         means[name] = interval_mean(series, time, rows)
     t_start, t_end = time[window][0], time[window][-1]
 
-    plt = import_pyplot(show=args.show)
+    plt = import_pyplot(show=args.show, thesis=args.thesis, title=args.title)
     fig, axes = plt.subplots(2, 2, figsize=(16, 11), gridspec_kw={"height_ratios": [1.25, 1.0]})
     ax_sketch, ax_flow, ax_flux, ax_power = axes.ravel()
 
