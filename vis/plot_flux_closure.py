@@ -18,8 +18,14 @@ with F_psi = F_u + (vS^2/vA^2) F_B. --panels picks the panels, left to right
     r_rho_u: mean of signed V_rho_x / (drho_rms u_x_rms), on a linear axis
     T_rho:  density lifetime in eddy times l_perp/z+_rms                estimate: 1 (dashed line)
     drho:   rms(delta rho/rho_0)                                        no estimate
+    V_psi_normalized: mean(V_psi_x) / mean(l_perp F_psi rms(z+_x)^2 / z+_rms)   estimate: 1/2 (dashed line)
     V_rho_over_eta: mean(V_rho_x) / mean(eta_turb)                      estimate: F_rho per run (hollow squares)
     V_psi_over_eta: mean(V_psi_x) / mean(eta_turb)                      estimate: F_psi per run (hollow squares)
+
+V_psi_normalized is V_psi in the form of the V_rho panel: the measured z+_x is in the
+denominator, so the estimate is the same 1/2 for every run and the two fluxes compare directly.
+F_psi is one number for the sum of two parts that can cancel (vis/plot_flux_decomposition.py),
+so a value far from 1/2, or negative, need not mean that eta_turb is wrong.
 
 The last two do not divide by the drive, so they stay finite where F_rho or F_psi
 passes through zero and show on a linear axis whether the flux reverses with it.
@@ -83,7 +89,7 @@ from vis.run_quantities import (
 )
 
 DEFAULT_PANELS = ("V_rho", "V_psi", "V_rho_A", "A_rho", "r_rho_u", "A_rho_over_chi_A", "T_rho")
-PANELS = DEFAULT_PANELS + ("drho", "V_rho_over_eta", "V_psi_over_eta")
+PANELS = DEFAULT_PANELS + ("drho", "V_psi_normalized", "V_rho_over_eta", "V_psi_over_eta")
 ISOTROPIC_CLOSURE = 0.25  # z+_x^2 / (2 z+^2) with z+_x^2 = z+^2/2
 
 
@@ -147,6 +153,10 @@ def read_run(run_dir, *, tmin=None, tmax=None, tail_fraction=0.4, n_blocks=5, lp
     normalization = point["V_rho_normalization"]
     point["V_rho_normalized"] = point["V_rho_x"] / normalization if abs(normalization) > 0.0 else np.nan
     point["V_rho_normalized_err"] = block_error(run.v_rho_x[window], n_blocks, rho_normalization[window])
+    psi_normalization = f_psi * run.l_perp * safe_divide(z_x_squared, run.z_plus)  # 2 F_psi eta_turb
+    normalization = mean(psi_normalization)
+    point["V_psi_normalized"] = point["V_psi_x"] / normalization if abs(normalization) > 0.0 else np.nan
+    point["V_psi_normalized_err"] = block_error(run.v_psi_x[window], n_blocks, psi_normalization[window])
     point["V_psi_over_F_z_l_err"] = block_error(flux_ratio(run.v_psi_x, f_psi, run)[window], n_blocks)
     point["drho_rms_err"] = block_error(run.measured["drho"][window], n_blocks)
 
@@ -282,6 +292,10 @@ def main(argv=None):
         elif panel == "V_psi":
             key, title = "V_psi_over_F_z_l", r"Magnetic flux $V_{\psi,x}$"
             ylabel = r"$V_{\psi,x}\,/\,[(F_u + v_S^2 F_B/v_A^2)\, z^+_{\rm rms}\,\ell_\perp]$"
+        elif panel == "V_psi_normalized":
+            key, title = panel, r"Magnetic flux $V_{\psi,x}$"
+            normalization = r"z^+_{\rm rms}/2" if isotropic else r"(z^+_{x,\rm rms})^2/z^+_{\rm rms}"
+            ylabel = rf"$\langle V_{{\psi,x}}\rangle_t\,/\,\langle\ell_\perp F_\psi {normalization}\rangle_t$"
         elif panel == "V_rho_A":
             key, title = panel, "Density flux with Alfvén time"
             ylabel = (rf"$\langle V_{{\rho,x}}\rangle_t / \langle F_\rho {z_x_squared}"
@@ -318,7 +332,7 @@ def main(argv=None):
         color = COLORS["total"] if panel.startswith("V_psi") else COLORS["drho"]
         ax.errorbar(x, values, yerr=errors if np.isfinite(errors).any() else None, ls="none", marker="o",
                     color=color, capsize=3, label="measured")
-        if panel == "V_rho":
+        if panel in ("V_rho", "V_psi_normalized"):
             ax.axhline(0.5, color=color, ls="--", label="estimate: 1/2")
         if panel in ("A_rho", "T_rho"):
             ax.axhline(1, color=color, ls="--", label="estimate: 1")

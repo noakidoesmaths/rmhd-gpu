@@ -361,3 +361,60 @@ def test_spectra_of_two_runs_share_axes_and_time_colours(tmp_path, monkeypatch, 
     assert "not compared: drho" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="first"):  # names the run that lacks it
         module.main([*map(str, runs), "--quantities", "drho"])
+
+
+@pytest.mark.parametrize("script, filename, k_column", [
+    ("plot_spectra", "spectra.csv", "kperp"), ("plot_spectra_prl", "spectra_prl.csv", "kprl"),
+])
+def test_two_quantities_side_by_side(tmp_path, monkeypatch, capsys, script, filename, k_column):
+    import importlib
+
+    module = importlib.import_module(f"vis.{script}")
+    k = np.array([1, 2, 4, 8])
+    slopes = {"drho": -1.0, "z_plus": -2.0}
+    runs = [tmp_path / "first", tmp_path / "second"]
+    for path in runs:
+        path.mkdir()
+        rows = [f"{t},0,{name},{ki},{100.0 ** slope * ki ** slope}"
+                for t in (0, 1) for name, slope in slopes.items() for ki in k]
+        (path / filename).write_text("\n".join([f"time,step,quantity,{k_column},value", *rows]), encoding="utf-8")
+    panels = []
+
+    def inspect(fig, *, output_path, show, plt):
+        axes = fig.axes[:-1]  # the last one is the colour bar
+        panels.append((axes[0].get_gridspec().get_geometry(), [ax.get_title() for ax in axes]))
+        decades = [np.log10(ax.get_ylim()[1] / ax.get_ylim()[0]) for ax in axes]
+        np.testing.assert_allclose(decades, decades[0])  # equal spans, so slopes compare by eye
+        assert len({ax.get_xlim() for ax in axes}) == 1
+        plt.close(fig)
+
+    monkeypatch.setattr(module, "finalize_figure", inspect)
+    chosen = ["--quantities", "z_plus", "drho", "--side-by-side"]
+    z_plus, drho = module.LABELS["z_plus"], module.LABELS["drho"]
+    folder = f"{filename[:-4]}_plots"
+    assert module.main([str(runs[0]), *chosen]) == [runs[0] / folder / "z_plus_drho.png"]
+    assert panels[0] == ((1, 2), [z_plus, drho])  # in the order given
+    assert module.main([*map(str, runs), *chosen]) == [tmp_path / f"{folder}_compare" / "z_plus_drho.png"]
+    assert panels[1][0] == (2, 2)
+    assert [title.split("/")[-1] for title in panels[1][1]] == [
+        f"first: {z_plus}", f"second: {z_plus}", f"first: {drho}", f"second: {drho}"]
+    with pytest.raises(SystemExit):
+        module.main([str(runs[0]), "--side-by-side"])
+    assert "--side-by-side needs --quantities" in capsys.readouterr().err
+
+
+def test_plot_spectra_guide_can_be_left_out(tmp_path, monkeypatch) -> None:
+    from vis import plot_spectra
+
+    rows = [f"0,0,z_plus,{k},{k ** -2.0}" for k in (1, 2, 4, 8)]
+    (tmp_path / "spectra.csv").write_text("\n".join(["time,step,quantity,kperp,value", *rows]), encoding="utf-8")
+    drawn = []
+
+    def inspect(fig, *, output_path, show, plt):
+        drawn.append((len(fig.axes[0].lines), fig.axes[0].get_legend() is not None))
+        plt.close(fig)
+
+    monkeypatch.setattr(plot_spectra, "finalize_figure", inspect)
+    plot_spectra.main([str(tmp_path)])
+    plot_spectra.main([str(tmp_path), "--no-guide"])
+    assert drawn == [(2, True), (1, False)]  # the spectrum with its guide, then the spectrum alone

@@ -259,3 +259,28 @@ def test_isotropic_eta_turb_normalization(tmp_path):
     assert closure.read_run(run_dir)["V_rho_normalized"] == pytest.approx(1.0)
     closure.main([str(run_dir), "--eta-turb", "isotropic", "--output", str(tmp_path / "flux.png")])
     assert (tmp_path / "flux.png").is_file()
+
+
+@pytest.mark.parametrize("eta_mode", ["measured", "isotropic"])
+def test_normalized_psi_flux_is_half_when_the_closure_is_exact(tmp_path, eta_mode):
+    """V_psi_x = eta_turb F_psi gives 1/2 whatever the alignment; a reversed flux gives a negative value."""
+    alignment = np.array([0.1, 0.3, 0.8, 1.0])
+    eta = 0.25 * np.ones(4) if eta_mode == "isotropic" else 0.5 * alignment**2  # z+ = 2, l_perp = 1/2
+    columns = {**BASE_COLUMNS, "w_plus_align": alignment, "V_rho_x": eta * F_RHO}
+    exact = write_run(tmp_path / "exact", {**columns, "V_psi_x": eta * F_PSI})
+    reversed_flux = write_run(tmp_path / "reversed", {**columns, "V_psi_x": -3.0 * eta * F_PSI})
+    options = {"tmin": 0.0, "n_blocks": 2, "eta_mode": eta_mode}
+    point = closure.read_run(exact, **options)
+    assert point["V_psi_normalized"] == pytest.approx(0.5) == pytest.approx(point["V_rho_normalized"])
+    assert point["V_psi_normalized_err"] == pytest.approx(0.0, abs=1e-12)
+    assert closure.read_run(reversed_flux, **options)["V_psi_normalized"] == pytest.approx(-1.5)
+    output = closure.main([str(exact), str(reversed_flux), "--panels", "V_rho", "V_psi_normalized",
+                           "--eta-turb", eta_mode, "--output", str(tmp_path / "psi.png")])
+    assert output.is_file()
+
+
+def test_normalized_psi_flux_needs_a_drive(tmp_path):
+    run_dir = write_run(tmp_path / "run", {**BASE_COLUMNS, "V_rho_x": [0.0] * 4, "V_psi_x": [0.1] * 4})
+    physics = PHYSICS.format(g=0.0).replace("K_p0 = 0.5", "K_p0 = 0.0")
+    (run_dir / "input_copy.input").write_text(physics, encoding="utf-8")
+    assert np.isnan(closure.read_run(run_dir)["V_psi_normalized"])
